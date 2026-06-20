@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use criterion::{black_box, criterion_group, criterion_main, Criterion};
+use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use flojo_mcp::prelude::*;
 use rmcp::model::ReadResourceResult;
 use serde_json::json;
@@ -59,9 +59,7 @@ fn bench_tool_call_simple(c: &mut Criterion) {
     let tester = FlojoTester::new(BenchServer::new());
     c.bench_function("tool/add", |b| {
         b.iter(|| {
-            rt.block_on(
-                tester.call("add", json!({"a": black_box(1.0), "b": black_box(2.0)})),
-            )
+            rt.block_on(tester.call("add", json!({"a": black_box(1.0), "b": black_box(2.0)})))
         })
     });
 }
@@ -71,9 +69,7 @@ fn bench_tool_call_string(c: &mut Criterion) {
     let tester = FlojoTester::new(BenchServer::new());
     let msg = "hello world".repeat(20);
     c.bench_function("tool/echo_short", |b| {
-        b.iter(|| {
-            rt.block_on(tester.call("echo", json!({"msg": black_box(&msg)})))
-        })
+        b.iter(|| rt.block_on(tester.call("echo", json!({"msg": black_box(&msg)}))))
     });
 }
 
@@ -81,9 +77,7 @@ fn bench_tool_call_with_state(c: &mut Criterion) {
     let rt = Runtime::new().unwrap();
     let tester = FlojoTester::new(BenchServer::new());
     c.bench_function("tool/inc_state", |b| {
-        b.iter(|| {
-            rt.block_on(tester.call("inc", json!({"amount": black_box(1)})))
-        })
+        b.iter(|| rt.block_on(tester.call("inc", json!({"amount": black_box(1)}))))
     });
 }
 
@@ -91,9 +85,7 @@ fn bench_tool_call_with_delay_1ms(c: &mut Criterion) {
     let rt = Runtime::new().unwrap();
     let tester = FlojoTester::new(BenchServer::new());
     c.bench_function("tool/fetch_1ms", |b| {
-        b.iter(|| {
-            rt.block_on(tester.call("fetch", json!({"delay_ms": 1})))
-        })
+        b.iter(|| rt.block_on(tester.call("fetch", json!({"delay_ms": 1}))))
     });
 }
 
@@ -101,9 +93,7 @@ fn bench_tool_call_with_delay_10ms(c: &mut Criterion) {
     let rt = Runtime::new().unwrap();
     let tester = FlojoTester::new(BenchServer::new());
     c.bench_function("tool/fetch_10ms", |b| {
-        b.iter(|| {
-            rt.block_on(tester.call("fetch", json!({"delay_ms": 10})))
-        })
+        b.iter(|| rt.block_on(tester.call("fetch", json!({"delay_ms": 10}))))
     });
 }
 
@@ -127,9 +117,7 @@ fn bench_read_resource(c: &mut Criterion) {
     let rt = Runtime::new().unwrap();
     let tester = FlojoTester::new(BenchServer::new());
     c.bench_function("resource/read", |b| {
-        b.iter(|| {
-            rt.block_on(tester.read_resource(black_box("calc://result/42")))
-        })
+        b.iter(|| rt.block_on(tester.read_resource(black_box("calc://result/42"))))
     });
 }
 
@@ -145,11 +133,7 @@ fn bench_get_prompt(c: &mut Criterion) {
     let rt = Runtime::new().unwrap();
     let tester = FlojoTester::new(BenchServer::new());
     c.bench_function("prompt/get", |b| {
-        b.iter(|| {
-            rt.block_on(
-                tester.get_prompt_text("help", json!({"topic": black_box("math")})),
-            )
-        })
+        b.iter(|| rt.block_on(tester.get_prompt_text("help", json!({"topic": black_box("math")}))))
     });
 }
 
@@ -186,9 +170,7 @@ fn bench_first_call(c: &mut Criterion) {
                 let tester = FlojoTester::new(BenchServer::new());
                 (rt, tester)
             },
-            |(rt, tester)| {
-                rt.block_on(tester.call("add", json!({"a": 1.0, "b": 2.0})))
-            },
+            |(rt, tester)| rt.block_on(tester.call("add", json!({"a": 1.0, "b": 2.0}))),
         )
     });
 }

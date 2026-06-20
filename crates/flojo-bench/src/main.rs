@@ -1,5 +1,5 @@
-use rmcp::model::ReadResourceResult;
 use flojo_mcp::prelude::*;
+use rmcp::model::ReadResourceResult;
 
 #[flojo_mcp(name = "bench-server", version = "1.0.0")]
 struct BenchServer;
