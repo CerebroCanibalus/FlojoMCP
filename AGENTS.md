@@ -1,0 +1,166 @@
+# AGENTS.md — FlojoMCP
+
+Guía para agentes que trabajen en este proyecto.
+
+## Convenciones del proyecto
+
+- **Lenguaje**: Rust 2024, edition 2024, rust-version 1.85.
+- **Build en Windows**: usar siempre `build.bat` en la raíz. Configura automáticamente VsDevCmd de Visual Studio Build Tools.
+- **Otros scripts útiles**:
+  - `build.bat` — release (default + feature `http`) + tests + verifica ejemplo calculator.
+  - `test.bat` — tests rápidos de `flojo-mcp`.
+  - `check.bat` — `cargo fmt --check` + `clippy -D warnings`.
+  - `fmt.bat` — `cargo fmt`.
+- **Calidad**: antes de terminar cualquier cambio, ejecutar `build.bat` y `check.bat`.
+- **No usar `cargo run -p calculator` directamente sin stdin MCP**: el servidor stdio espera el handshake `initialize`. Para probarlo, usar un cliente MCP real (Claude Desktop, Inspector, etc.).
+
+## Arquitectura
+
+FlojoMCP es una capa ergonómica sobre `rmcp` (SDK oficial Rust MCP).
+
+```
+crates/
+  flojo-mcp/     runtime, errores, registro, FlojoTester, tracing
+  flojo-macros/  proc-macros
+  flojo-cli/     CLI
+  flojo-session/ persistencia opt-in en disco
+examples/
+  calculator/    ejemplo mínimo
+```
+
+### Cómo añadir una capability
+
+1. Definir macro en `flojo-macros/src/` si aplica.
+2. Añadir registro/handlers en `flojo-mcp/src/`.
+3. Actualizar `flojo-mcp/src/server.rs` para exponer la capability.
+4. Actualizar `#[flojo_mcp]` en `flojo-macros/src/lib.rs` si necesita métodos de `ServerHandler`.
+5. Añadir tests en `flojo-mcp/src/lib.rs` o archivo nuevo.
+6. Actualizar `README.md` y `DESIGN.md`.
+
+### Cómo añadir un transporte
+
+1. Añadir feature en `flojo-mcp/Cargo.toml` con las deps necesarias (ej. `http = ["dep:axum", "rmcp/transport-streamable-http-server"]`).
+2. Implementar `flojo_run_<transport>` en `flojo-mcp/src/runtime.rs` bajo `#[cfg(feature = "...")]`.
+3. Reexportar en `flojo-mcp/src/lib.rs` y `prelude`.
+4. Añadir build del feature a `build.bat`.
+5. Documentar en `DESIGN.md`.
+
+### Cómo añadir/modificar un subcomando del CLI
+
+1. Editar `crates/flojo-cli/src/main.rs`:
+   - Añadir variantes a `Commands`.
+   - Definir struct de args con `clap::Parser`.
+   - Implementar `cmd_<subcommand>`.
+2. Si el comando genera archivos, mantener nombres consistentes y usar el `[package].name` de `Cargo.toml` cuando sea necesario.
+3. Actualizar `README.md` y `DESIGN.md` con ejemplos.
+4. Ejecutar `build.bat` y `check.bat`.
+
+### Patrones importantes
+
+- `#[tool]`, `#[resource]`, `#[prompt]` generan structs internos, implementan sus traits `Flojo*`, y registran en `inventory`.
+- `#[flojo_mcp]` implementa `rmcp::ServerHandler` para el struct del servidor y genera un campo público `context: Context`.
+- Los macros resuelven el crate path vía `proc-macro-crate` (`crate` en tests, `flojo_mcp` en dependientes).
+- `rmcp` usa RPITIT (`impl Future + MaybeSendFuture`); no usar `async_trait` en el impl de `ServerHandler`.
+- `Context` se inyecta en handlers vía parámetro `ctx: &Context`; contiene `State` en memoria, `Session` opcional y `RequestInfo`.
+- `#[flojo_mcp]` solo acepta unit structs; el usuario configura estado/sesión a través del campo `context` generado.
+
+## Dependencias reexportadas
+
+`flojo-mcp` reexporta: `rmcp`, `serde`, `serde_json`, `schemars`, `inventory`, `async_trait`. El usuario final no necesita añadirlos manualmente.
+
+## Roadmap
+
+- [x] CLI `flojo new` / `flojo run` / `flojo mcpize`
+- [x] Macro `#[resource]`
+- [x] Macro `#[prompt]`
+- [x] Transporte HTTP streamable
+- [x] Testing helpers (`FlojoTester`)
+- [x] Observabilidad (`tracing`)
+- [x] Persistencia opt-in (`flojo-session`)
+- [x] Contexto compartido inyectado (`Context`, `State`, `Session`)
+- [ ] Benchmarks comparativos con FastMCP
+- [ ] Validación de argumentos contra schema JSON
+- [ ] Progress / cancellation en tool calls
+
+## Testing con FlojoTester
+
+Para tests sin levantar transporte, usa `FlojoTester`:
+
+```rust
+#[cfg(test)]
+mod tests {
+    use flojo_mcp::prelude::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn test_add() {
+        let tester = FlojoTester::new(Calculator::new());
+        let result: i32 = tester
+            .call_typed("add", json!({"a": 2, "b": 3}))
+            .await
+            .unwrap();
+        assert_eq!(result, 5);
+    }
+}
+```
+
+Métodos principales: `list_tools`, `call`, `call_typed`, `list_resources`, `read_resource`, `list_prompts`, `get_prompt`, `get_prompt_text`, `with_context`.
+
+Para probar estado compartido:
+
+```rust
+#[tool(description = "Increment shared counter")]
+async fn increment(ctx: &Context, amount: i32) -> Result<i32, ToolError> {
+    let current: i32 = ctx.state().get("counter").await?.unwrap_or(0);
+    ctx.state().set("counter", current + amount).await?;
+    Ok(current + amount)
+}
+```
+
+## Sesiones persistentes
+
+Activa el feature `session` de `flojo-mcp`:
+
+```rust
+use flojo_mcp::prelude::*;
+
+#[tokio::main]
+async fn main() {
+    let mut server = CounterServer::new();
+    server.context = server
+        .context
+        .with_session(Session::load("data/session.json").await.unwrap());
+    flojo_run_stdio(server).await.unwrap();
+}
+```
+
+`Session::load`, `set`, `get`, `remove`, `save`. Es `Clone` y thread-safe.
+
+## Workflow de publicación en MCPize
+
+Para preparar un servidor FlojoMCP para MCPize:
+
+```powershell
+# 1. Crear proyecto con transporte HTTP
+flojo new my-server --http --flojo-path ./crates/flojo-mcp
+
+# 2. Generar Dockerfile y mcpize.yaml
+flojo mcpize ./my-server --name "My Server" --description "..."
+
+# 3. Construir imagen
+cd my-server
+docker build -t my-server .
+
+# 4. Desplegar con MCPize CLI
+mcpize deploy
+```
+
+Notas:
+- El feature `http` de `flojo-mcp` activa `flojo_run_http` y el transporte streamable HTTP.
+- `mcpize.yaml` usa `runtime: container` y `startCommand.type: http` con `path: /mcp`.
+- El Dockerfile usa multi-stage build con imagen base `rust:1.85-slim-bookworm` y runtime `distroless/cc-debian12`.
+
+## Notas
+
+- El nombre es irónico: "Flojo" porque escribir MCPs debe ser flojo/fácil, no porque el runtime sea lento. Está sobre Rust.
+- No inventar benchmarks sin datos. Los benchmarks comparativos reales deben correrse contra FastMCP con workload idéntico.

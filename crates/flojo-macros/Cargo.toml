@@ -1,0 +1,20 @@
+[package]
+name = "flojo-macros"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Procedural macros for FlojoMCP"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = { workspace = true }
+proc-macro-crate = "3"
+quote = { workspace = true }
+syn = { workspace = true }
+
+[dev-dependencies]

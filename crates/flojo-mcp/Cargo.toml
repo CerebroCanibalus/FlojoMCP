@@ -1,0 +1,34 @@
+[package]
+name = "flojo-mcp"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "High-level ergonomic framework for building MCP servers in Rust"
+
+[dependencies]
+rmcp = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+schemars = { workspace = true }
+inventory = { workspace = true }
+async-trait = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+flojo-macros = { workspace = true }
+tracing = { workspace = true }
+flojo-session = { workspace = true, optional = true }
+jsonschema = { workspace = true }
+tokio-util = { workspace = true }
+governor = { workspace = true, optional = true }
+tower_governor = { version = "0.8", features = ["axum"], optional = true }
+axum = { version = "0.8", optional = true }
+
+[features]
+default = []
+http = ["dep:axum", "rmcp/transport-streamable-http-server"]
+session = ["dep:flojo-session"]
+rate-limit = ["dep:governor", "dep:tower_governor"]

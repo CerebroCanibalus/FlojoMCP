@@ -1,0 +1,9 @@
+[package]
+name = "calculator"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+flojo-mcp = { path = "../../crates/flojo-mcp" }
+tokio = { workspace = true }

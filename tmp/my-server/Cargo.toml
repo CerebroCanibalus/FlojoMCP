@@ -1,0 +1,8 @@
+[package]
+name = "my-server"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+flojo-mcp = { path = "./crates/flojo-mcp" }
+tokio = { version = "1", features = ["full"] }
