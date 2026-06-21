@@ -1,3 +1,4 @@
+use crate::transport::stdio_cl::stdio_content_length;
 use rmcp::ServiceExt;
 use rmcp::transport::stdio;
 use tracing::Instrument;
@@ -8,7 +9,25 @@ use crate::server::FlojoServer;
 pub async fn flojo_run_stdio<S: FlojoServer>(server: S) -> Result<(), ServerError> {
     let span = tracing::info_span!("flojo.runtime.stdio", server.name = S::name());
     async {
-        tracing::info!(server.name = S::name(), "starting stdio server");
+        tracing::info!(server.name = S::name(), "starting stdio server with Content-Length framing");
+        let service = server
+            .serve(stdio_content_length())
+            .await
+            .map_err(|e| ServerError::Initialize(Box::new(e)))?;
+        service.waiting().await?;
+        Ok(())
+    }
+    .instrument(span)
+    .await
+}
+
+/// Run the server using the legacy NDJSON stdio transport.
+/// This is the format used by `rmcp::transport::stdio` and may be needed
+/// for clients that do not support the MCP-standard Content-Length framing.
+pub async fn flojo_run_stdio_ndjson<S: FlojoServer>(server: S) -> Result<(), ServerError> {
+    let span = tracing::info_span!("flojo.runtime.stdio.ndjson", server.name = S::name());
+    async {
+        tracing::info!(server.name = S::name(), "starting stdio server with NDJSON framing");
         let service = server
             .serve(stdio())
             .await
