@@ -194,8 +194,19 @@ calculator/
 
 | Transporte | API | Notas |
 |---|---|---|
-| stdio | `flojo_run_stdio(server)` | Default, para clients locales |
+| stdio | `flojo_run_stdio(server)` | Default, newline-delimited JSON (NDJSON). Compatible con OpenCode, Claude Desktop, Inspector y `rmcp::transport::stdio`. |
 | HTTP streamable | `flojo_run_http(server, &addr)` | MCP 2025-03-26 streamable HTTP; requiere feature `http` |
+
+> **Nota sobre stdio:** `rmcp` y clients modernos usan NDJSON. FlojoMCP delega en `rmcp::transport::stdio`; no implementar Content-Length manualmente.
+
+### Troubleshooting stdio con OpenCode
+
+Si funciona con Inspector/Python pero OpenCode dice `server unavailable`:
+- Use `"timeout": 5000` (o más).
+- `stdout` solo mensajes MCP; logs a `stderr`.
+- Evite emojis en descripciones de tools.
+- En Windows, `.bat` wrappers no deben escribir a `stdout`.
+
 
 La elección de transporte no cambia la definición de tools/resources/prompts.
 

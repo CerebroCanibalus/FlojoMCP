@@ -139,7 +139,7 @@ Roadmap complete. 23 tests. Production-ready for internal use.
 |---|---|
 | `#[tool]` `#[resource]` `#[prompt]` | ✅ |
 | `#[flojo_mcp]` with public context | ✅ |
-| Stdio transport | ✅ |
+| Stdio transport | ✅ NDJSON (rmcp native) |
 | Streamable HTTP transport | ✅ |
 | `FlojoTester` (transporter-free testing) | ✅ |
 | `flojo-cli` (new, run, mcpize) | ✅ |
