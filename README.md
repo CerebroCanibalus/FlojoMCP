@@ -272,3 +272,8 @@ For per-client persistence you'd need an external solution (Redis, SQLite). Floj
 ## License
 
 MIT or Apache 2.0.
+---
+多謝垂注
+⠀⣏⡱ ⣏⡉ ⣏⡱ ⡇ ⣎⣱   ⡷⢾ ⢇⡸
+⠀⠧⠜ ⠧⠤ ⠇⠱ ⠇ ⠇⠸   ⠇⠸ ⠇⠸
+https://ko-fi.com/general_beria
