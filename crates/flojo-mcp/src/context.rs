@@ -89,7 +89,8 @@ impl RequestInfo {
 /// Shared context passed to every tool/resource/prompt handler.
 ///
 /// It provides optional persistent storage (`session`), volatile in-memory
-/// state (`state`), and per-request metadata (`request`).
+/// state (`state`), per-request metadata (`request`), and optional tool-call
+/// hooks (`hooks`).
 #[derive(Debug, Clone, Default)]
 pub struct Context {
     #[cfg(feature = "session")]
@@ -97,6 +98,7 @@ pub struct Context {
     state: State,
     request: RequestInfo,
     progress: Option<crate::progress::ProgressTracker>,
+    hooks: crate::hooks::ToolHooks,
 }
 
 impl Context {
@@ -123,6 +125,17 @@ impl Context {
     pub fn with_progress_tracker(mut self, tracker: crate::progress::ProgressTracker) -> Self {
         self.progress = Some(tracker);
         self
+    }
+
+    /// Attach tool-call hooks to this context.
+    pub fn with_hooks(mut self, hooks: crate::hooks::ToolHooks) -> Self {
+        self.hooks = hooks;
+        self
+    }
+
+    /// Access the configured tool-call hooks.
+    pub fn hooks(&self) -> &crate::hooks::ToolHooks {
+        &self.hooks
     }
 
     #[cfg(feature = "session")]

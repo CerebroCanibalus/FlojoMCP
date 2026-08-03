@@ -56,6 +56,25 @@ pub fn value_to_result(value: Value) -> Result<CallToolResult, ErrorData> {
     Ok(CallToolResult::success(vec![Content::text(text)]))
 }
 
+/// Build a `CallToolResult` carrying a base64-encoded image.
+///
+/// `data` is the raw base64 string (no `data:` URI prefix). `mime_type` should
+/// be e.g. `image/png` or `image/jpeg`. Used by visual tools to return
+/// screenshots / previews to the model.
+pub fn image_content(data: impl Into<String>, mime_type: impl Into<String>) -> CallToolResult {
+    CallToolResult::success(vec![Content::image(data, mime_type)])
+}
+
+/// Build a `CallToolResult` carrying plain text content.
+pub fn text_content(text: impl Into<String>) -> CallToolResult {
+    CallToolResult::success(vec![Content::text(text)])
+}
+
+/// Build a `CallToolResult` with mixed content blocks (text + images).
+pub fn content_result(content: Vec<Content>) -> CallToolResult {
+    CallToolResult::success(content)
+}
+
 pub fn ok_to_value<T: Serialize>(value: T) -> Result<Value, ErrorData> {
     serde_json::to_value(value).map_err(|e| {
         ToolError::internal(format!("failed to serialize result: {e}")).to_error_data()
@@ -81,5 +100,31 @@ mod tests {
         }
         let value = ok_to_value(Foo { x: 7 }).unwrap();
         assert_eq!(value["x"], 7);
+    }
+
+    #[test]
+    fn image_content_builds_image_block() {
+        let result = image_content("aG9sYQ==", "image/png");
+        assert_eq!(result.content.len(), 1);
+        let image = result.content[0].as_image().expect("image content");
+        assert_eq!(image.data, "aG9sYQ==");
+        assert_eq!(image.mime_type, "image/png");
+    }
+
+    #[test]
+    fn text_content_builds_text_block() {
+        let result = text_content("hello");
+        assert_eq!(result.content.len(), 1);
+        let text = result.content[0].as_text().expect("text content");
+        assert_eq!(text.text, "hello");
+    }
+
+    #[test]
+    fn content_result_keeps_all_blocks() {
+        let result = content_result(vec![
+            Content::text("desc"),
+            Content::image("aG9sYQ==", "image/png"),
+        ]);
+        assert_eq!(result.content.len(), 2);
     }
 }

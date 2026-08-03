@@ -8,7 +8,10 @@ use crate::server::FlojoServer;
 pub async fn flojo_run_stdio<S: FlojoServer>(server: S) -> Result<(), ServerError> {
     let span = tracing::info_span!("flojo.runtime.stdio", server.name = S::name());
     async {
-        tracing::info!(server.name = S::name(), "starting stdio server with NDJSON framing");
+        tracing::info!(
+            server.name = S::name(),
+            "starting stdio server with NDJSON framing"
+        );
         let service = server
             .serve(stdio())
             .await

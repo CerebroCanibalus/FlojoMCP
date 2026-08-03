@@ -26,9 +26,16 @@ tokio-util = { workspace = true }
 governor = { workspace = true, optional = true }
 tower_governor = { version = "0.8", features = ["axum"], optional = true }
 axum = { version = "0.8", optional = true }
+tokio-tungstenite = { version = "0.29", optional = true }
+futures = { version = "0.3", optional = true }
 
 [features]
 default = []
 http = ["dep:axum", "rmcp/transport-streamable-http-server"]
 session = ["dep:flojo-session"]
 rate-limit = ["dep:governor", "dep:tower_governor"]
+ws-server = ["dep:tokio-tungstenite", "dep:futures"]
+
+[dev-dependencies]
+tokio-tungstenite = "0.29"
+futures = "0.3"

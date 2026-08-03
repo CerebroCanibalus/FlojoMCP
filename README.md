@@ -72,7 +72,7 @@ But unlike FastMCP, you get **static typing**, **automatic JSON schemas**, **arg
 - **Auth and rate limiting** production-ready — HTTP middleware behind a feature flag.
 - **Graceful shutdown** — `ctrl_c` and cancellation tokens.
 - **FlojoTester** — test without stdio or HTTP, faster than the framework itself.
-- **Multi-transport** — the same server runs on stdio (local clients) or streamable HTTP (remote).
+- **Multi-transport** — the same server runs on stdio (local clients), streamable HTTP (remote), or WebSocket (editor plugins as clients).
 
 ### How it compares
 
@@ -141,6 +141,7 @@ Roadmap complete. 23 tests. Production-ready for internal use.
 | `#[flojo_mcp]` with public context | ✅ |
 | Stdio transport | ✅ NDJSON (rmcp native) |
 | Streamable HTTP transport | ✅ |
+| WebSocket transport (`ws-server`) | ✅ |
 | `FlojoTester` (transporter-free testing) | ✅ |
 | `flojo-cli` (new, run, mcpize) | ✅ |
 | Observability (tracing) | ✅ |
@@ -260,6 +261,10 @@ FastMCP is a mature project with an excellent ecosystem. FlojoMCP covers the sam
 **Does it support HTTP?**
 
 Yes. `flojo_run_http(MyServer::new, "0.0.0.0:8080")` with the `http` feature. Includes a health endpoint and middleware for auth + rate limiting.
+
+**Does it support WebSocket?**
+
+Yes. `flojo_run_ws(MyServer::new, "127.0.0.1:9099")` with the `ws-server` feature. Designed for the "plugin as client" pattern: an editor plugin (Godot, Unity, Blender) connects back to the MCP server over a local WebSocket. Accepts multiple concurrent connections, one server instance per connection, graceful shutdown via `flojo_run_ws_with_shutdown`.
 
 **How do sessions work?**
 

@@ -1,0 +1,21 @@
+[package]
+name = "echo_ws"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+description = "Minimal MCP server over WebSocket transport"
+
+[dependencies]
+flojo-mcp = { path = "../../crates/flojo-mcp", features = ["ws-server"] }
+tokio = { workspace = true }
+serde_json = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
+
+[[bin]]
+name = "echo_ws"
+path = "src/main.rs"

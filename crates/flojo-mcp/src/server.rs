@@ -87,7 +87,44 @@ pub async fn call_tool_core(
         let args_value = Value::Object(args);
         validate_against_schema(&args_value, &tool.input_schema())?;
 
-        tool.call(args_value, ctx).await
+        let started = std::time::Instant::now();
+        let mut info = crate::hooks::ToolCallInfo {
+            name: name.clone(),
+            arguments: args_value.clone(),
+            elapsed_ms: None,
+            result_tokens: None,
+            failed: false,
+        };
+
+        // Clone hooks so we can still run post-hooks after moving `ctx`
+        // into the tool call.
+        let hooks = ctx.hooks().clone();
+
+        // Pre-hooks may abort the call.
+        if let Err(e) = hooks.run_pre(&info) {
+            return Err(ErrorData::new(
+                rmcp::model::ErrorCode::INVALID_REQUEST,
+                format!("pre-hook rejected tool call: {e}"),
+                None,
+            ));
+        }
+
+        let result = tool.call(args_value, ctx).await;
+
+        info.elapsed_ms = Some(started.elapsed().as_millis() as u64);
+        match &result {
+            Ok(call_result) => {
+                let value = serde_json::to_value(call_result)
+                    .map(|v| crate::hooks::estimate_tokens(&v))
+                    .unwrap_or(0);
+                info.result_tokens = Some(value);
+                info.failed = false;
+            }
+            Err(_) => info.failed = true,
+        }
+        hooks.run_post(&info);
+
+        result
     }
     .instrument(span)
     .await

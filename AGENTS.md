@@ -31,8 +31,51 @@ crates/
   flojo-cli/     CLI
   flojo-session/ persistencia opt-in en disco
 examples/
-  calculator/    ejemplo mínimo
+  calculator/    ejemplo mínimo (stdio)
+  echo_ws/       ejemplo WebSocket (ws-server)
 ```
+
+### Transportes
+
+| Transporte | Feature | Función | Cómo |
+|------------|---------|---------|------|
+| stdio | default | MCP sobre stdin/stdout (NDJSON) | `flojo_run_stdio(server)` |
+| HTTP streamable | `http` | MCP sobre HTTP (axum) | `flojo_run_http(factory, addr)` |
+| **WebSocket** | `ws-server` | MCP sobre WS local (plugin=cliente) | `flojo_run_ws(factory, addr)` |
+
+`ws-server` usa `tokio-tungstenite` + `SinkStreamTransport` de rmcp. El adaptador
+`WsSink`/`WsStream` convierte `JsonRpcMessage` ↔ `Message::Text`. Frames JSON-RPC
+inválidos cierran la conexión (el `Transport` de rmcp no admite errores en el stream).
+
+### Helpers de resultado
+
+| Helper | Qué hace |
+|--------|----------|
+| `image_content(data, mime)` | `CallToolResult` con bloque imagen base64 |
+| `text_content(text)` | `CallToolResult` con bloque texto |
+| `content_result(blocks)` | `CallToolResult` multi-bloque |
+
+### Paginación y truncación
+
+`crates/flojo-mcp/src/pagination.rs`:
+- `truncate_json(value, max_bytes)` — recorta JSON a un presupuesto de bytes
+- `PageableResult<T>` / `PageInfo` — envelope paginado auto-descriptivo
+- `summarize_tree(root, depth, children)` — árbol ASCII compacto
+- `truncate_string(s, max)` — recorte de strings
+
+### Sesiones multi-proyecto
+
+`crates/flojo-mcp/src/session_manager.rs` (feature `session`):
+- `SessionManager` — cache de `Session` por project_path, carga perezosa
+- `session_path(project, file)` → `<project>/.heren/session.json`
+- `save_all()` / `evict(path)` — persistencia y limpieza de cache
+
+### Hooks y tokens
+
+`crates/flojo-mcp/src/hooks.rs`:
+- `ToolHooks` — pre/post hooks por tool call (abortables en pre)
+- `estimate_tokens(&Value)` / `tokens_estimate(&T)` — ~4 chars/token
+- Integrado en `call_tool_core`; expuesto en `Context::hooks()`
 
 ### Cómo añadir una capability
 
@@ -80,10 +123,15 @@ examples/
 - [x] Macro `#[resource]`
 - [x] Macro `#[prompt]`
 - [x] Transporte HTTP streamable
+- [x] Transporte WebSocket (`ws-server`)
 - [x] Testing helpers (`FlojoTester`)
 - [x] Observabilidad (`tracing`)
 - [x] Persistencia opt-in (`flojo-session`)
+- [x] Sesiones multi-proyecto (`SessionManager`)
 - [x] Contexto compartido inyectado (`Context`, `State`, `Session`)
+- [x] Helpers de contenido (`image_content`, `text_content`)
+- [x] Truncación/paginación (`truncate_json`, `PageableResult`, `summarize_tree`)
+- [x] Hooks de tool call + estimación de tokens (`ToolHooks`, `estimate_tokens`)
 - [ ] Benchmarks comparativos con FastMCP
 - [ ] Validación de argumentos contra schema JSON
 - [ ] Progress / cancellation en tool calls
