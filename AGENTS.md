@@ -6,6 +6,12 @@ Guía para agentes que trabajen en este proyecto.
 
 - **Lenguaje**: Rust 2024, edition 2024, rust-version 1.85.
 - **Build en Windows**: usar siempre `build.bat` en la raíz. Configura automáticamente VsDevCmd de Visual Studio Build Tools.
+- **Build scripts**: mantener `build.bat` con salida ASCII-only (sin acentos, sin `chcp 65001`). El script debe:
+  1. Matar cualquier `.exe` en ejecución antes de compilar (`taskkill /F /IM <name>.exe`) para evitar bloqueos por archivo en uso.
+  2. Configurar el entorno de VS BuildTools (`VsDevCmd.bat -arch=x64`).
+  3. Ejecutar `cargo build --release` y luego `cargo test`.
+  4. Verificar `Cargo.toml` antes de compilar.
+  Esto evita errores de parsing del shell y rebuilds fallidos por binario bloqueado.
 - **Otros scripts útiles**:
   - `build.bat` — release (default + feature `http`) + tests + verifica ejemplo calculator.
   - `test.bat` — tests rápidos de `flojo-mcp`.
