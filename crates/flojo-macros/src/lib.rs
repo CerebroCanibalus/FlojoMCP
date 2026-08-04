@@ -86,6 +86,7 @@ pub fn flojo_mcp(args: TokenStream, input: TokenStream) -> TokenStream {
     }
 
     let struct_name = &item.ident;
+    let struct_vis = &item.vis; // preserve pub/private visibility
     let name = &args.name.value();
     let version = &args.version.value();
     let instructions = args.instructions.as_ref().map(|l| l.value());
@@ -101,7 +102,7 @@ pub fn flojo_mcp(args: TokenStream, input: TokenStream) -> TokenStream {
 
     let expanded = quote! {
         #[derive(Clone)]
-        struct #struct_name {
+        #struct_vis struct #struct_name {
             pub context: #flojo::Context,
         }
 

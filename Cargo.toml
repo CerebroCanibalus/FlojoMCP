@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/flojo-mcp", "crates/flojo-macros", "crates/flojo-cli", "crates/flojo-session", "crates/flojo-bench", "examples/*"]
+members = ["crates/heren-server","crates/flojo-mcp", "crates/flojo-macros", "crates/flojo-cli", "crates/flojo-session", "crates/flojo-bench", "examples/*"]
 resolver = "3"
 
 [workspace.package]
