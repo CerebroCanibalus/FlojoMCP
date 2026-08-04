@@ -741,88 +741,50 @@ async fn orchestrate(
 }
 
 // ============================================================
-// VISION (Fase 3 §13.6)
+// VISUAL (Sistema de visión §13.6) — UNA tool, múltiples acciones
+// (filosofía centralizada: coords|summary|ascii|capture|node|budget|cache)
 // ============================================================
 
-#[tool(description = "NIVEL 0: mapa textual de coordenadas de la escena (barato)")]
-async fn scene_coords(project_path: Option<String>, max_depth: i64) -> Result<Value, ToolError> {
-    let proj = resolve_project(project_path.as_deref())?;
-    let registry = EditorRegistry::global();
-    let a = args(&[("max_depth", Some(json!(max_depth)))]);
-    forward(registry, &proj, "visual/scene_coords", a).await
-}
-
-#[tool(description = "NIVEL 1: resumen textual de la escena — conteo por tipo")]
-async fn visual_scene_summary(project_path: Option<String>) -> Result<Value, ToolError> {
-    let proj = resolve_project(project_path.as_deref())?;
-    let registry = EditorRegistry::global();
-    forward(registry, &proj, "visual/scene_summary", Value::Null).await
-}
-
-#[tool(description = "NIVEL 1: árbol ASCII de la escena (sin imagen)")]
-async fn visual_ascii_scene(
+#[tool(
+    description = "Visión (v4): coords|summary|ascii|capture|node|budget|cache — jerarquía de costo §13.6"
+)]
+#[allow(clippy::too_many_arguments)]
+async fn visual(
+    action: String,
     project_path: Option<String>,
     max_depth: i64,
-) -> Result<Value, ToolError> {
-    let proj = resolve_project(project_path.as_deref())?;
-    let registry = EditorRegistry::global();
-    let a = args(&[("max_depth", Some(json!(max_depth)))]);
-    forward(registry, &proj, "visual/scene_ascii", a).await
-}
-
-#[tool(
-    description = "NIVEL 2/3: captura el viewport REAL del editor (2d|3d) — image_content directo"
-)]
-async fn visual_capture(
-    project_path: Option<String>,
     viewport: String,
     max_side: i64,
-) -> Result<Value, ToolError> {
-    let proj = resolve_project(project_path.as_deref())?;
-    let registry = EditorRegistry::global();
-    let a = args(&[
-        ("viewport", Some(json!(viewport))),
-        ("max_side", Some(json!(max_side))),
-    ]);
-    forward(registry, &proj, "visual/capture", a).await
-}
-
-#[tool(description = "NIVEL 3: captura enfocada en un nodo (framing)")]
-async fn visual_node(
-    project_path: Option<String>,
-    node_path: String,
-    viewport: String,
-    max_side: i64,
-) -> Result<Value, ToolError> {
-    let proj = resolve_project(project_path.as_deref())?;
-    let registry = EditorRegistry::global();
-    let a = args(&[
-        ("node_path", Some(json!(node_path))),
-        ("viewport", Some(json!(viewport))),
-        ("max_side", Some(json!(max_side))),
-    ]);
-    forward(registry, &proj, "visual/capture_node", a).await
-}
-
-#[tool(description = "Presupuesto de tokens de visión por sesión (RAM, ADR-004)")]
-async fn vision_budget(
-    project_path: Option<String>,
+    node_path: Option<String>,
     tokens: Option<f64>,
+    clear: bool,
 ) -> Result<Value, ToolError> {
-    // En Rust el presupuesto vive en el State del Context — reenviamos al
-    // plugin para mantener paridad con el bridge (que lo trackea en RAM).
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
-    let a = args(&[("tokens", tokens.map(Value::from))]);
-    forward(registry, &proj, "visual/vision_budget", a).await
-}
-
-#[tool(description = "Cache de visión: consultar entradas o limpiarla (clear=true)")]
-async fn vision_cache(project_path: Option<String>, clear: bool) -> Result<Value, ToolError> {
-    let proj = resolve_project(project_path.as_deref())?;
-    let registry = EditorRegistry::global();
-    let a = args(&[("clear", Some(json!(clear)))]);
-    forward(registry, &proj, "visual/vision_cache", a).await
+    // Mapeo action → handler del plugin (prefijo visual/).
+    let handler = match action.as_str() {
+        "coords" => "visual/scene_coords",   // NIVEL 0: coords textuales
+        "summary" => "visual/scene_summary", // NIVEL 1: conteo por tipo
+        "ascii" => "visual/scene_ascii",     // NIVEL 1: árbol ASCII
+        "capture" => "visual/capture",       // NIVEL 2/3: viewport real (imagen)
+        "node" => "visual/capture_node",     // NIVEL 3: framing en nodo
+        "budget" => "visual/vision_budget",  // presupuesto de tokens
+        "cache" => "visual/vision_cache",    // cache de visión
+        other => {
+            return Err(ToolError::invalid_params(format!(
+                "unknown visual action: {other} (coords|summary|ascii|capture|node|budget|cache)"
+            )));
+        }
+    };
+    let a = args(&[
+        ("max_depth", Some(json!(max_depth))),
+        ("viewport", Some(json!(viewport))),
+        ("max_side", Some(json!(max_side))),
+        ("node_path", node_path.map(Value::String)),
+        ("tokens", tokens.map(Value::from)),
+        ("clear", Some(json!(clear))),
+    ]);
+    forward(registry, &proj, handler, a).await
 }
 
 // ============================================================

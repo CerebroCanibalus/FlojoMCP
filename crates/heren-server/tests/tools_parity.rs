@@ -19,13 +19,7 @@ const EXPECTED_TOOLS: &[&str] = &[
     "validate",
     "signal",
     "orchestrate",
-    "scene_coords",
-    "visual_scene_summary",
-    "visual_ascii_scene",
-    "visual_capture",
-    "visual_node",
-    "vision_budget",
-    "vision_cache",
+    "visual",
     "health",
 ];
 
