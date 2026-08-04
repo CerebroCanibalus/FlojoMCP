@@ -223,7 +223,7 @@ async fn node(
     description = "Recursos .tres y scripts .gd (v4): create|read|update|delete|list|create_script|read_script|edit_script"
 )]
 #[allow(clippy::too_many_arguments)]
-async fn resource_tool(
+async fn resource(
     action: String,
     project_path: Option<String>,
     resource_path: Option<String>,
@@ -259,10 +259,10 @@ async fn resource_tool(
 // ============================================================
 
 #[tool(
-    description = "Config proyecto (v4): create|setting|autoload|remove_autoload|input_map|shader_global"
+    description = "Config proyecto (v4): create|setup_plugin|setting|autoload|remove_autoload|input_map|shader_global"
 )]
 #[allow(clippy::too_many_arguments)]
-async fn project_tool(
+async fn project(
     action: String,
     project_path: Option<String>,
     setting_name: Option<String>,
@@ -273,11 +273,31 @@ async fn project_tool(
     r#type: Option<String>,
     action_name: Option<String>,
     event: Option<Value>,
+    project_name: Option<String>,
+    main_scene: Option<String>,
+    root_type: Option<String>,
+    root_name: Option<String>,
+    viewport_width: Option<i64>,
+    viewport_height: Option<i64>,
+    stretch_mode: Option<String>,
 ) -> Result<Value, ToolError> {
-    // `create` NO requiere editor conectado: escribe project.godot en disco
-    // directamente (migración v3: project("create") hacía lo mismo sin daemon).
+    // `create` y `setup_plugin` NO requieren editor conectado: escriben en
+    // disco directamente (migración v3: project("create") hacía lo mismo).
     if action == "create" {
-        return create_project(project_path.as_deref(), r#type.as_deref());
+        return create_project(
+            project_path.as_deref(),
+            project_name.as_deref(),
+            r#type.as_deref(),
+            main_scene.as_deref(),
+            root_type.as_deref(),
+            root_name.as_deref(),
+            viewport_width.unwrap_or(1280),
+            viewport_height.unwrap_or(720),
+            stretch_mode.as_deref(),
+        );
+    }
+    if action == "setup_plugin" {
+        return setup_plugin(project_path.as_deref());
     }
 
     let proj = resolve_project(project_path.as_deref())?;
@@ -295,9 +315,53 @@ async fn project_tool(
     forward(registry, &proj, &format!("project/{action}"), a).await
 }
 
-/// Crea un proyecto Godot mínimo en `project_path` (sin editor).
-/// Paridad con `project("create", ...)` del bridge Python v3.
-fn create_project(project_path: Option<&str>, renderer: Option<&str>) -> Result<Value, ToolError> {
+/// Instala el plugin v4 en un proyecto (sin editor): copia addons/heren/ +
+/// normaliza [editor_plugins]. El agente la llama para preparar un proyecto.
+fn setup_plugin(project_path: Option<&str>) -> Result<Value, ToolError> {
+    let proj = match project_path {
+        Some(p) if !p.trim().is_empty() => normalize_project_path(p),
+        _ => {
+            return Err(ToolError::invalid_params(
+                "project_path required — proyecto donde instalar el plugin",
+            ));
+        }
+    };
+    if !std::path::Path::new(&proj).join("project.godot").exists() {
+        return Err(ToolError::invalid_params(format!(
+            "not a Godot project (no project.godot): {proj} — usa project/create primero"
+        )));
+    }
+    let (installed, install_msg) = crate::launcher::ensure_plugin_installed(&proj);
+    let enabled = crate::launcher::enable_plugin_in_project(&proj);
+    Ok(json!({
+        "ok": true,
+        "project_path": proj,
+        "installed": installed,
+        "install_msg": install_msg,
+        "enabled": enabled,
+        "message": format!(
+            "plugin: {install_msg}; [editor_plugins]: {}",
+            if enabled { "normalizado/habilitado" } else { "ya correcto" }
+        ),
+    }))
+}
+
+/// Crea un proyecto Godot completo en `project_path` (sin editor) y genera
+/// automáticamente una escena main (`res://main.tscn` por defecto) con su
+/// root conectado a `run/main_scene`. Paridad con `project("create")` v3 +
+/// configurabilidad profunda para el agente.
+#[allow(clippy::too_many_arguments)]
+fn create_project(
+    project_path: Option<&str>,
+    project_name: Option<&str>,
+    renderer: Option<&str>,
+    main_scene: Option<&str>,
+    root_type: Option<&str>,
+    root_name: Option<&str>,
+    viewport_width: i64,
+    viewport_height: i64,
+    stretch_mode: Option<&str>,
+) -> Result<Value, ToolError> {
     let proj = match project_path {
         Some(p) if !p.trim().is_empty() => normalize_project_path(p),
         _ => {
@@ -317,32 +381,58 @@ fn create_project(project_path: Option<&str>, renderer: Option<&str>) -> Result<
         }));
     }
     let _ = std::fs::create_dir_all(dir);
+
+    let name = project_name.unwrap_or("Heren Project");
     let renderer = renderer.unwrap_or("forward_plus");
+    let scene = main_scene.unwrap_or("res://main.tscn");
+    let root_type = root_type.unwrap_or("Node2D");
+    let root_name = root_name.unwrap_or("Main");
+    let stretch = stretch_mode.unwrap_or("2d");
+    let viewport_width = viewport_width.clamp(320, 7680);
+    let viewport_height = viewport_height.clamp(180, 4320);
+
+    // project.godot — config completa.
     let body = format!(
         "; Engine configuration file.\n\
          ; Godot version: 4.7.1\n\
          ; Format: 2\n\
          \n\
          [application]\n\
-         config/name=\"Heren Project\"\n\
+         config/name=\"{name}\"\n\
          config/features=PackedStringArray(\"4.7\")\n\
-         run/main_scene=\"res://main.tscn\"\n\
+         run/main_scene=\"{scene}\"\n\
          \n\
          [display]\n\
-         window/size/viewport_width=1280\n\
-         window/size/viewport_height=720\n\
-         window/stretch/mode=\"2d\"\n\
+         window/size/viewport_width={viewport_width}\n\
+         window/size/viewport_height={viewport_height}\n\
+         window/stretch/mode=\"{stretch}\"\n\
          window/stretch/aspect=\"ignore\"\n\
          \n\
          [rendering]\n\
          renderer/rendering_method=\"{renderer}\"\n"
     );
+
+    // Escena main — generada y conectada al proyecto.
+    let scene_path = scene.trim_start_matches("res://");
+    let scene_file = dir.join(scene_path);
+    if let Some(parent) = scene_file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tscn = format!("[gd_scene format=3]\n\n[node name=\"{root_name}\" type=\"{root_type}\"]\n");
+    let scene_created = std::fs::write(&scene_file, tscn).is_ok();
+
     match std::fs::write(&pg, body) {
         Ok(()) => Ok(json!({
             "ok": true,
             "project_path": proj,
             "daemon_setup": "success",
-            "message": "proyecto creado — abre sesión con session/open para instalar el plugin",
+            "project_name": name,
+            "renderer": renderer,
+            "main_scene": scene,
+            "root_type": root_type,
+            "root_name": root_name,
+            "main_scene_created": scene_created,
+            "message": "proyecto creado con escena main — usa project/setup_plugin o session/open para instalar el plugin",
         })),
         Err(e) => Err(ToolError::internal(format!(
             "create project.godot failed: {e}"
@@ -356,7 +446,7 @@ fn create_project(project_path: Option<&str>, renderer: Option<&str>) -> Result<
 
 #[tool(description = "Shaders y materiales (v4): create|edit|validate|material|uniform")]
 #[allow(clippy::too_many_arguments)]
-async fn shader_tool(
+async fn shader(
     action: String,
     project_path: Option<String>,
     shader_path: Option<String>,
@@ -391,7 +481,7 @@ async fn shader_tool(
 
 #[tool(description = "Animaciones (v4): create_player|create|add_track|add_key|state_machine")]
 #[allow(clippy::too_many_arguments)]
-async fn animation_tool(
+async fn animation(
     action: String,
     project_path: Option<String>,
     parent_path: String,
@@ -440,7 +530,7 @@ async fn animation_tool(
     description = "Esqueletos 2D/3D (v4): skeleton_create|skeleton_add_bone|skeleton_set_rest|skeleton_skin|skeleton_attachment"
 )]
 #[allow(clippy::too_many_arguments)]
-async fn skeleton_tool(
+async fn skeleton(
     action: String,
     project_path: Option<String>,
     parent_path: String,
@@ -479,7 +569,7 @@ async fn skeleton_tool(
 
 #[tool(description = "TileMaps/TileSets (v4): inspect_set|inspect_map|set_cell|terrain|pattern")]
 #[allow(clippy::too_many_arguments)]
-async fn tilemap_tool(
+async fn tilemap(
     action: String,
     project_path: Option<String>,
     tileset_path: Option<String>,
@@ -521,7 +611,7 @@ async fn tilemap_tool(
 #[tool(
     description = "Depuración (v4, editor real): run_scene|stop_scene|is_playing|get_editor_errors"
 )]
-async fn debug_tool(
+async fn debug(
     action: String,
     project_path: Option<String>,
     scene_path: Option<String>,
@@ -537,7 +627,7 @@ async fn debug_tool(
 // ============================================================
 
 #[tool(description = "Validación (v4): scene|script|node|resource")]
-async fn validate_tool(
+async fn validate(
     action: String,
     project_path: Option<String>,
     scene_path: Option<String>,
