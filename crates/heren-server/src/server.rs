@@ -15,12 +15,25 @@ use crate::registry::EditorRegistry;
 /// el "edited scene root" del editor cambia con la pestaña activa. Este mapa
 /// recuerda el último scene_path por proyecto: la primera llamada con
 /// scene_path fija el contexto, las siguientes se inyectan automáticamente.
+fn scene_ctx_store() -> &'static Mutex<HashMap<String, String>> {
+    static CTX: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    CTX.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Registra el scene_path de referencia para un proyecto (sin inyectar).
+fn remember_scene_context(proj: &str, scene_path: &str) {
+    if !scene_path.is_empty() {
+        scene_ctx_store()
+            .lock()
+            .unwrap()
+            .insert(proj.to_string(), scene_path.to_string());
+    }
+}
+
 /// Así las ops de nodo operan SIEMPRE contra la escena objetivo, no contra
 /// la pestaña que esté activa en ese momento.
 fn apply_scene_context(proj: &str, mut a: Value) -> Value {
-    static CTX: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
-    let ctx = CTX.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut g = ctx.lock().unwrap();
+    let mut g = scene_ctx_store().lock().unwrap();
     if let Some(obj) = a.as_object_mut() {
         if let Some(s) = obj.get("scene_path").and_then(|v| v.as_str()) {
             if !s.is_empty() {
@@ -210,12 +223,22 @@ async fn scene(
 ) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
+    let explicit_path = scene_path.clone().unwrap_or_default();
     let a = args(&[
         ("scene_path", scene_path.map(Value::String)),
         ("output_path", output_path.map(Value::String)),
         ("root_type", root_type.map(Value::String)),
         ("root_name", root_name.map(Value::String)),
     ]);
+    // Contexto de escena: save/open sin scene_path usan el último conocido
+    // (registrado por create o por cualquier node/animation/shader op).
+    // create NO usa contexto: define un path nuevo (nunca sobreescribir el previo).
+    let a = if action == "save" || action == "open" {
+        apply_scene_context(&proj, a)
+    } else {
+        remember_scene_context(&proj, &explicit_path);
+        a
+    };
     forward(registry, &proj, &format!("scene/{action}"), a).await
 }
 
