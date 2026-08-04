@@ -490,7 +490,9 @@ fn create_project(
 // SHADER
 // ============================================================
 
-#[tool(description = "Shaders y materiales (v4): create|edit|validate|material|uniform")]
+#[tool(
+    description = "Shaders y materiales (v4): create|edit|get|inspect|validate|material|uniform|apply. apply = one-shot (shader+material+uniforms en 1 llamada). inspect devuelve uniforms disponibles. validate usa errores de compilacion reales (get_errors)"
+)]
 #[allow(clippy::too_many_arguments)]
 async fn shader(
     action: String,
