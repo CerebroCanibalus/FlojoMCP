@@ -5,9 +5,37 @@
 
 use flojo_mcp::prelude::*;
 use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 use crate::editor::normalize_project_path;
 use crate::registry::EditorRegistry;
+
+/// Contexto de escena por proyecto (fix problema sistemático 2026-08-04):
+/// el "edited scene root" del editor cambia con la pestaña activa. Este mapa
+/// recuerda el último scene_path por proyecto: la primera llamada con
+/// scene_path fija el contexto, las siguientes se inyectan automáticamente.
+/// Así las ops de nodo operan SIEMPRE contra la escena objetivo, no contra
+/// la pestaña que esté activa en ese momento.
+fn apply_scene_context(proj: &str, mut a: Value) -> Value {
+    static CTX: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    let ctx = CTX.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut g = ctx.lock().unwrap();
+    if let Some(obj) = a.as_object_mut() {
+        if let Some(s) = obj.get("scene_path").and_then(|v| v.as_str()) {
+            if !s.is_empty() {
+                g.insert(proj.to_string(), s.to_string());
+                return a;
+            }
+        }
+        if let Some(s) = g.get(proj) {
+            if !obj.contains_key("scene_path") {
+                obj.insert("scene_path".into(), Value::String(s.clone()));
+            }
+        }
+    }
+    a
+}
 
 /// Server FlojoMCP: struct marcado con #[flojo_mcp].
 #[flojo_mcp(name = "heren-server", version = "4.1.0")]
@@ -200,6 +228,7 @@ async fn scene(
 async fn node(
     action: String,
     project_path: Option<String>,
+    scene_path: Option<String>,
     node_path: Option<String>,
     node_type: Option<String>,
     node_name: Option<String>,
@@ -213,18 +242,22 @@ async fn node(
 ) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
-    let a = args(&[
-        ("node_path", node_path.map(Value::String)),
-        ("node_type", node_type.map(Value::String)),
-        ("node_name", node_name.map(Value::String)),
-        ("properties", properties),
-        ("property_name", property_name.map(Value::String)),
-        ("value", value),
-        ("new_name", new_name.map(Value::String)),
-        ("new_parent", new_parent.map(Value::String)),
-        ("index", Some(json!(index))),
-        ("parent_path", parent_path.map(Value::String)),
-    ]);
+    let a = apply_scene_context(
+        &proj,
+        args(&[
+            ("scene_path", scene_path.map(Value::String)),
+            ("node_path", node_path.map(Value::String)),
+            ("node_type", node_type.map(Value::String)),
+            ("node_name", node_name.map(Value::String)),
+            ("properties", properties),
+            ("property_name", property_name.map(Value::String)),
+            ("value", value),
+            ("new_name", new_name.map(Value::String)),
+            ("new_parent", new_parent.map(Value::String)),
+            ("index", Some(json!(index))),
+            ("parent_path", parent_path.map(Value::String)),
+        ]),
+    );
     forward(registry, &proj, &format!("node/{action}"), a).await
 }
 
@@ -462,6 +495,7 @@ fn create_project(
 async fn shader(
     action: String,
     project_path: Option<String>,
+    scene_path: Option<String>,
     shader_path: Option<String>,
     shader_type: String,
     code: Option<String>,
@@ -474,17 +508,21 @@ async fn shader(
 ) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
-    let a = args(&[
-        ("shader_path", shader_path.map(Value::String)),
-        ("shader_type", Some(json!(shader_type))),
-        ("code", code.map(Value::String)),
-        ("append", Some(json!(append))),
-        ("node_path", node_path.map(Value::String)),
-        ("material_name", Some(json!(material_name))),
-        ("uniforms", uniforms),
-        ("uniform_name", uniform_name.map(Value::String)),
-        ("value", value),
-    ]);
+    let a = apply_scene_context(
+        &proj,
+        args(&[
+            ("scene_path", scene_path.map(Value::String)),
+            ("shader_path", shader_path.map(Value::String)),
+            ("shader_type", Some(json!(shader_type))),
+            ("code", code.map(Value::String)),
+            ("append", Some(json!(append))),
+            ("node_path", node_path.map(Value::String)),
+            ("material_name", Some(json!(material_name))),
+            ("uniforms", uniforms),
+            ("uniform_name", uniform_name.map(Value::String)),
+            ("value", value),
+        ]),
+    );
     forward(registry, &proj, &format!("shader/{action}"), a).await
 }
 
@@ -499,6 +537,7 @@ async fn shader(
 async fn animation(
     action: String,
     project_path: Option<String>,
+    scene_path: Option<String>,
     parent_path: String,
     player_name: String,
     player_path: Option<String>,
@@ -570,76 +609,80 @@ async fn animation(
 ) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
-    let a = args(&[
-        ("parent_path", Some(json!(parent_path))),
-        ("player_name", Some(json!(player_name))),
-        ("player_path", player_path.map(Value::String)),
-        ("anim_name", anim_name.map(Value::String)),
-        ("length", Some(json!(length))),
-        ("loop", Some(json!(loop_anim))),
-        ("track_type", Some(json!(track_type))),
-        ("node_path", node_path.map(Value::String)),
-        ("property", property.map(Value::String)),
-        ("track_idx", Some(json!(track_idx))),
-        ("time", Some(json!(time))),
-        ("value", value),
-        ("transition", Some(json!(transition))),
-        ("states", states),
-        ("transitions", transitions),
-        ("custom_blend", Some(json!(custom_blend))),
-        ("speed", Some(json!(speed))),
-        ("tree_path", tree_path.map(Value::String)),
-        ("graph_type", Some(json!(graph_type))),
-        ("parameters", parameters),
-        ("nodes", nodes),
-        ("connections", connections),
-        ("points", points),
-        ("key_idx", Some(json!(key_idx))),
-        ("loop_mode", Some(json!(loop_mode))),
-        ("tracks", tracks),
-        ("duration", Some(json!(duration))),
-        ("to", to),
-        ("from", from),
-        ("easing", Some(json!(easing))),
-        ("fps", Some(json!(fps))),
-        ("path_path", path_path.map(Value::String)),
-        ("amplitude", Some(json!(amplitude))),
-        ("frequency", Some(json!(frequency))),
-        ("axis", Some(json!(axis))),
-        ("skeleton_path", skeleton_path.map(Value::String)),
-        ("bone_name", bone_name.map(Value::String)),
-        ("transform", transform),
-        ("ik_name", Some(json!(ik_name))),
-        ("root_bone", Some(json!(root_bone))),
-        ("tip_bone", Some(json!(tip_bone))),
-        ("target_path", target_path.map(Value::String)),
-        ("interpolation", Some(json!(interpolation))),
-        ("max_iterations", Some(json!(max_iterations))),
-        ("override_tip_basis", Some(json!(override_tip_basis))),
-        ("start", Some(json!(start))),
-        ("bones", bones),
-        ("chain", chain),
-        ("from_bone", from_bone.map(Value::String)),
-        ("depth", Some(json!(depth))),
-        ("dim", Some(json!(dim))),
-        ("with_image", Some(json!(with_image))),
-        ("state", Some(json!(state))),
-        ("name", Some(json!(name))),
-        ("target_position", target_position),
-        ("use_magnet", Some(json!(use_magnet))),
-        ("magnet", magnet),
-        ("influence", Some(json!(influence))),
-        ("min_distance", Some(json!(min_distance))),
-        ("weights", weights),
-        ("active", Some(json!(active))),
-        ("new_name", new_name.map(Value::String)),
-        ("library", Some(json!(library))),
-        ("source_skeleton", source_skeleton.map(Value::String)),
-        ("target_skeleton", target_skeleton.map(Value::String)),
-        ("target_pose", target_pose),
-        ("factor", Some(json!(factor))),
-        ("rest", Some(json!(rest))),
-    ]);
+    let a = apply_scene_context(
+        &proj,
+        args(&[
+            ("scene_path", scene_path.map(Value::String)),
+            ("parent_path", Some(json!(parent_path))),
+            ("player_name", Some(json!(player_name))),
+            ("player_path", player_path.map(Value::String)),
+            ("anim_name", anim_name.map(Value::String)),
+            ("length", Some(json!(length))),
+            ("loop", Some(json!(loop_anim))),
+            ("track_type", Some(json!(track_type))),
+            ("node_path", node_path.map(Value::String)),
+            ("property", property.map(Value::String)),
+            ("track_idx", Some(json!(track_idx))),
+            ("time", Some(json!(time))),
+            ("value", value),
+            ("transition", Some(json!(transition))),
+            ("states", states),
+            ("transitions", transitions),
+            ("custom_blend", Some(json!(custom_blend))),
+            ("speed", Some(json!(speed))),
+            ("tree_path", tree_path.map(Value::String)),
+            ("graph_type", Some(json!(graph_type))),
+            ("parameters", parameters),
+            ("nodes", nodes),
+            ("connections", connections),
+            ("points", points),
+            ("key_idx", Some(json!(key_idx))),
+            ("loop_mode", Some(json!(loop_mode))),
+            ("tracks", tracks),
+            ("duration", Some(json!(duration))),
+            ("to", to),
+            ("from", from),
+            ("easing", Some(json!(easing))),
+            ("fps", Some(json!(fps))),
+            ("path_path", path_path.map(Value::String)),
+            ("amplitude", Some(json!(amplitude))),
+            ("frequency", Some(json!(frequency))),
+            ("axis", Some(json!(axis))),
+            ("skeleton_path", skeleton_path.map(Value::String)),
+            ("bone_name", bone_name.map(Value::String)),
+            ("transform", transform),
+            ("ik_name", Some(json!(ik_name))),
+            ("root_bone", Some(json!(root_bone))),
+            ("tip_bone", Some(json!(tip_bone))),
+            ("target_path", target_path.map(Value::String)),
+            ("interpolation", Some(json!(interpolation))),
+            ("max_iterations", Some(json!(max_iterations))),
+            ("override_tip_basis", Some(json!(override_tip_basis))),
+            ("start", Some(json!(start))),
+            ("bones", bones),
+            ("chain", chain),
+            ("from_bone", from_bone.map(Value::String)),
+            ("depth", Some(json!(depth))),
+            ("dim", Some(json!(dim))),
+            ("with_image", Some(json!(with_image))),
+            ("state", Some(json!(state))),
+            ("name", Some(json!(name))),
+            ("target_position", target_position),
+            ("use_magnet", Some(json!(use_magnet))),
+            ("magnet", magnet),
+            ("influence", Some(json!(influence))),
+            ("min_distance", Some(json!(min_distance))),
+            ("weights", weights),
+            ("active", Some(json!(active))),
+            ("new_name", new_name.map(Value::String)),
+            ("library", Some(json!(library))),
+            ("source_skeleton", source_skeleton.map(Value::String)),
+            ("target_skeleton", target_skeleton.map(Value::String)),
+            ("target_pose", target_pose),
+            ("factor", Some(json!(factor))),
+            ("rest", Some(json!(rest))),
+        ]),
+    );
     forward(registry, &proj, &format!("animation/{action}"), a).await
 }
 
@@ -731,6 +774,7 @@ async fn skeleton(
 async fn tilemap(
     action: String,
     project_path: Option<String>,
+    scene_path: Option<String>,
     tileset_path: Option<String>,
     tilemap_path: Option<String>,
     layer: i64,
@@ -746,20 +790,24 @@ async fn tilemap(
 ) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
-    let a = args(&[
-        ("tileset_path", tileset_path.map(Value::String)),
-        ("tilemap_path", tilemap_path.map(Value::String)),
-        ("layer", Some(json!(layer))),
-        ("coords", coords),
-        ("atlas_coords", atlas_coords),
-        ("source_id", Some(json!(source_id))),
-        ("alternative_tile", Some(json!(alternative_tile))),
-        ("cells", cells),
-        ("terrain_set", Some(json!(terrain_set))),
-        ("terrain", Some(json!(terrain))),
-        ("region", region),
-        ("pattern_name", Some(json!(pattern_name))),
-    ]);
+    let a = apply_scene_context(
+        &proj,
+        args(&[
+            ("scene_path", scene_path.map(Value::String)),
+            ("tileset_path", tileset_path.map(Value::String)),
+            ("tilemap_path", tilemap_path.map(Value::String)),
+            ("layer", Some(json!(layer))),
+            ("coords", coords),
+            ("atlas_coords", atlas_coords),
+            ("source_id", Some(json!(source_id))),
+            ("alternative_tile", Some(json!(alternative_tile))),
+            ("cells", cells),
+            ("terrain_set", Some(json!(terrain_set))),
+            ("terrain", Some(json!(terrain))),
+            ("region", region),
+            ("pattern_name", Some(json!(pattern_name))),
+        ]),
+    );
     forward(registry, &proj, &format!("tilemap/{action}"), a).await
 }
 
@@ -814,6 +862,7 @@ async fn validate(
 async fn signal(
     action: String,
     project_path: Option<String>,
+    scene_path: Option<String>,
     from_node: Option<String>,
     to_node: Option<String>,
     signal_name: Option<String>,
@@ -823,14 +872,18 @@ async fn signal(
 ) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
-    let a = args(&[
-        ("from_node", from_node.map(Value::String)),
-        ("to_node", to_node.map(Value::String)),
-        ("signal_name", signal_name.map(Value::String)),
-        ("method", method.map(Value::String)),
-        ("node_path", node_path.map(Value::String)),
-        ("script_path", script_path.map(Value::String)),
-    ]);
+    let a = apply_scene_context(
+        &proj,
+        args(&[
+            ("scene_path", scene_path.map(Value::String)),
+            ("from_node", from_node.map(Value::String)),
+            ("to_node", to_node.map(Value::String)),
+            ("signal_name", signal_name.map(Value::String)),
+            ("method", method.map(Value::String)),
+            ("node_path", node_path.map(Value::String)),
+            ("script_path", script_path.map(Value::String)),
+        ]),
+    );
     forward(registry, &proj, &format!("signal/{action}"), a).await
 }
 
@@ -838,7 +891,9 @@ async fn signal(
 // ORCHESTRATE (batch)
 // ============================================================
 
-#[tool(description = "Orquestar (v4): múltiples ops en una llamada. plan: {ops:[{tool,args}]}")]
+#[tool(
+    description = "Orquestar (v4): multiples ops en una llamada. plan: {ops:[{tool,args}]}. tool puede ser node/add (se normaliza a action) o node+args.action. Errores por op en results, no abortan el batch"
+)]
 async fn orchestrate(
     project_path: Option<String>,
     plan: Option<Value>,
@@ -874,15 +929,41 @@ async fn orchestrate(
 
     let mut results = serde_json::Map::new();
     for (i, op) in ops.iter().enumerate() {
-        let tool_name = op
+        let tool_name_raw = op
             .get("tool")
             .and_then(|t| t.as_str())
             .ok_or_else(|| ToolError::invalid_params(format!("op[{i}] missing 'tool'")))?;
-        let op_args = op.get("args").cloned().unwrap_or(Value::Null);
-        let raw = registry
-            .call_tool(tool_name, op_args, &proj)
-            .await
-            .map_err(ToolError::internal)?;
+        // Normalizar "tool/action" (API amigable) → tool + args.action.
+        // Si el plan usa tool="node" + args.action="add", no se toca nada.
+        let mut op_args = op.get("args").cloned().unwrap_or(Value::Null);
+        let tool_name = match tool_name_raw.split_once('/') {
+            Some((t, act)) => {
+                if op_args.is_null() {
+                    op_args = json!({});
+                }
+                if let Some(obj) = op_args.as_object_mut() {
+                    obj.entry("action")
+                        .or_insert_with(|| Value::String(act.to_string()));
+                }
+                t.to_string()
+            }
+            None => tool_name_raw.to_string(),
+        };
+        // Errores por op (nunca ToolError genérico que mate el batch sin
+        // decir qué op falló). Se reporta en results y se continúa.
+        let raw = match registry.call_tool(&tool_name, op_args, &proj).await {
+            Ok(r) => r,
+            Err(e) => {
+                results.insert(
+                    i.to_string(),
+                    json!({"ok": false, "error": format!("tool_error: {e}")}),
+                );
+                if on_error == "stop" {
+                    break;
+                }
+                continue;
+            }
+        };
         let result = unwrap_result(&raw);
         let ok = result.get("ok").and_then(|o| o.as_bool()).unwrap_or(false);
         results.insert(i.to_string(), result);
@@ -892,10 +973,15 @@ async fn orchestrate(
     }
 
     let count = results.len();
+    let errors = results
+        .values()
+        .filter(|r| !r.get("ok").and_then(|o| o.as_bool()).unwrap_or(false))
+        .count();
     Ok(json!({
         "ok": true,
         "results": Value::Object(results),
         "count": count,
+        "errors": errors,
     }))
 }
 
@@ -911,6 +997,7 @@ async fn orchestrate(
 async fn visual(
     action: String,
     project_path: Option<String>,
+    scene_path: Option<String>,
     max_depth: i64,
     viewport: String,
     max_side: i64,
@@ -936,15 +1023,19 @@ async fn visual(
             )));
         }
     };
-    let a = args(&[
-        ("max_depth", Some(json!(max_depth))),
-        ("viewport", Some(json!(viewport))),
-        ("max_side", Some(json!(max_side))),
-        ("node_path", node_path.map(Value::String)),
-        ("tokens", tokens.map(Value::from)),
-        ("clear", Some(json!(clear))),
-        ("animation", animation),
-    ]);
+    let a = apply_scene_context(
+        &proj,
+        args(&[
+            ("scene_path", scene_path.map(Value::String)),
+            ("max_depth", Some(json!(max_depth))),
+            ("viewport", Some(json!(viewport))),
+            ("max_side", Some(json!(max_side))),
+            ("node_path", node_path.map(Value::String)),
+            ("tokens", tokens.map(Value::from)),
+            ("clear", Some(json!(clear))),
+            ("animation", animation),
+        ]),
+    );
     forward(registry, &proj, handler, a).await
 }
 
