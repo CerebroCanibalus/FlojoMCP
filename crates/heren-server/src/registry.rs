@@ -163,7 +163,7 @@ impl EditorRegistry {
         for key in &candidates {
             if let Some(tx) = state.pending.remove(key) {
                 if let Some(err) = resp.error {
-                    let _ = tx.send(Err(format!("{}", err.message)));
+                    let _ = tx.send(Err(err.message.to_string()));
                 } else {
                     let _ = tx.send(Ok(resp.result.unwrap_or(Value::Null)));
                 }

@@ -101,6 +101,7 @@ async fn scene(
 }
 
 #[tool(description = "Nodos (v4): add|remove|set_prop|get_prop|get_info|move|rename|...")]
+#[allow(clippy::too_many_arguments)] // MCP tool: 1 arg por campo del schema
 async fn node(
     action: String,
     project_path: Option<String>,
