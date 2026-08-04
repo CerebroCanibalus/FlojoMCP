@@ -1,11 +1,10 @@
-//! HerenServer — FlojoMCP server con las tools MCP v4.
+//! HerenServer — FlojoMCP server con las tools MCP v4 (paridad con bridge Python).
 //!
 //! Fase 4 enfoque paridad: cada tool reenvía al EditorPlugin v4 via
 //! EditorRegistry (el bridge Python es el benchmark de comportamiento).
 
 use flojo_mcp::prelude::*;
-use serde_json::Value;
-use tracing::info;
+use serde_json::{json, Value};
 
 use crate::editor::normalize_project_path;
 use crate::registry::EditorRegistry;
@@ -24,22 +23,55 @@ fn resolve_project(project_path: Option<&str>) -> Result<String, ToolError> {
     }
 }
 
-#[tool(description = "Health check del server y del editor")]
-async fn health(project_path: Option<String>) -> Result<Value, ToolError> {
-    let registry = EditorRegistry::global();
-    let editors = registry.connected_projects().await;
-    let project_connected = match project_path.as_deref() {
-        Some(p) => registry.has_editor(p).await,
-        None => false,
-    };
-    Ok(serde_json::json!({
-        "ok": true,
-        "server": "heren-server (Rust)",
-        "version": env!("CARGO_PKG_VERSION"),
-        "connected_projects": editors,
-        "project_connected": project_connected,
-    }))
+/// Construye un args dict con los campos no-nulos.
+fn args(entries: &[(&str, Option<Value>)]) -> Value {
+    let mut m = serde_json::Map::new();
+    for (k, v) in entries {
+        m.insert(k.to_string(), v.clone().unwrap_or(Value::Null));
+    }
+    Value::Object(m)
 }
+
+/// Reenvía tools/call al editor y devuelve el resultado desenvuelto.
+async fn forward(
+    registry: &EditorRegistry,
+    project_path: &str,
+    tool_name: &str,
+    args: Value,
+) -> Result<Value, ToolError> {
+    let raw = registry
+        .call_tool(tool_name, args, project_path)
+        .await
+        .map_err(ToolError::internal)?;
+    Ok(unwrap_result(&raw))
+}
+
+/// Desenvuelve la respuesta del plugin: content[0].text como JSON dict.
+fn unwrap_result(raw: &Value) -> Value {
+    if let Some(content) = raw.get("content").and_then(|c| c.as_array()) {
+        for item in content {
+            if let Some(text) = item.get("text").and_then(|t| t.as_str()) {
+                if let Ok(parsed) = serde_json::from_str::<Value>(text) {
+                    return parsed;
+                }
+            }
+            // Imagen base64 (__image_base64 en el text-stream).
+            if let Some(b64) = item.get("__image_base64").and_then(|b| b.as_str()) {
+                let mut m = serde_json::Map::new();
+                m.insert("__image_base64".into(), Value::String(b64.to_string()));
+                if let Some(fmt) = item.get("__image_format").and_then(|f| f.as_str()) {
+                    m.insert("__image_format".into(), Value::String(fmt.to_string()));
+                }
+                return Value::Object(m);
+            }
+        }
+    }
+    raw.clone()
+}
+
+// ============================================================
+// SESSION
+// ============================================================
 
 #[tool(description = "Gestion de sesiones v4: list|info|health (open/close via launcher externo)")]
 async fn session(
@@ -48,13 +80,13 @@ async fn session(
 ) -> Result<Value, ToolError> {
     let registry = EditorRegistry::global();
     match action.as_str() {
-        "list" => Ok(serde_json::json!({
+        "list" => Ok(json!({
             "ok": true,
             "projects": registry.connected_projects().await,
         })),
         "health" => {
             let editors = registry.connected_projects().await;
-            Ok(serde_json::json!({
+            Ok(json!({
                 "ok": true,
                 "connected_projects": editors,
                 "count": editors.len(),
@@ -63,7 +95,7 @@ async fn session(
         "info" => {
             let proj = resolve_project(project_path.as_deref())?;
             let connected = registry.has_editor(&proj).await;
-            Ok(serde_json::json!({
+            Ok(json!({
                 "ok": true,
                 "project_path": proj,
                 "connected": connected,
@@ -83,23 +115,33 @@ async fn session(
     }
 }
 
+// ============================================================
+// SCENE
+// ============================================================
+
 #[tool(description = "Escenas (v4): get_open_scenes|get_edited_scene_root|open|save|create|unload")]
 async fn scene(
     action: String,
     project_path: Option<String>,
     scene_path: Option<String>,
+    output_path: Option<String>,
     root_type: Option<String>,
     root_name: Option<String>,
 ) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
-    let args = serde_json::json!({
-        "scene_path": scene_path,
-        "root_type": root_type,
-        "root_name": root_name,
-    });
-    forward(registry, &proj, &format!("scene/{action}"), args).await
+    let a = args(&[
+        ("scene_path", scene_path.map(Value::String)),
+        ("output_path", output_path.map(Value::String)),
+        ("root_type", root_type.map(Value::String)),
+        ("root_name", root_name.map(Value::String)),
+    ]);
+    forward(registry, &proj, &format!("scene/{action}"), a).await
 }
+
+// ============================================================
+// NODE
+// ============================================================
 
 #[tool(description = "Nodos (v4): add|remove|set_prop|get_prop|get_info|move|rename|...")]
 #[allow(clippy::too_many_arguments)] // MCP tool: 1 arg por campo del schema
@@ -114,52 +156,501 @@ async fn node(
     value: Option<Value>,
     new_name: Option<String>,
     new_parent: Option<String>,
+    index: i64,
     parent_path: Option<String>,
 ) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
-    let args = serde_json::json!({
-        "node_path": node_path,
-        "node_type": node_type,
-        "node_name": node_name,
-        "properties": properties,
-        "property_name": property_name,
-        "value": value,
-        "new_name": new_name,
-        "new_parent": new_parent,
-        "parent_path": parent_path,
-    });
-    forward(registry, &proj, &format!("node/{action}"), args).await
+    let a = args(&[
+        ("node_path", node_path.map(Value::String)),
+        ("node_type", node_type.map(Value::String)),
+        ("node_name", node_name.map(Value::String)),
+        ("properties", properties),
+        ("property_name", property_name.map(Value::String)),
+        ("value", value),
+        ("new_name", new_name.map(Value::String)),
+        ("new_parent", new_parent.map(Value::String)),
+        ("index", Some(json!(index))),
+        ("parent_path", parent_path.map(Value::String)),
+    ]);
+    forward(registry, &proj, &format!("node/{action}"), a).await
 }
 
-/// Reenvía tools/call al editor y devuelve el resultado desenvuelto.
-async fn forward(
-    registry: &EditorRegistry,
-    project_path: &str,
-    tool_name: &str,
-    args: Value,
+// ============================================================
+// RESOURCE
+// ============================================================
+
+#[tool(description = "Recursos .tres y scripts .gd (v4): create|read|update|delete|list|create_script|read_script|edit_script")]
+#[allow(clippy::too_many_arguments)]
+async fn resource_tool(
+    action: String,
+    project_path: Option<String>,
+    resource_path: Option<String>,
+    resource_type: String,
+    properties: Option<Value>,
+    directory: String,
+    extension: String,
+    recursive: bool,
+    script_path: Option<String>,
+    content: Option<String>,
+    append: bool,
+    template: String,
 ) -> Result<Value, ToolError> {
-    let raw = registry
-        .call_tool(tool_name, args, project_path)
-        .await
-        .map_err(ToolError::internal)?;
-    Ok(unwrap_result(&raw))
+    let proj = resolve_project(project_path.as_deref())?;
+    let registry = EditorRegistry::global();
+    let a = args(&[
+        ("resource_path", resource_path.map(Value::String)),
+        ("resource_type", Some(json!(resource_type))),
+        ("properties", properties),
+        ("directory", Some(json!(directory))),
+        ("extension", Some(json!(extension))),
+        ("recursive", Some(json!(recursive))),
+        ("script_path", script_path.map(Value::String)),
+        ("content", content.map(Value::String)),
+        ("append", Some(json!(append))),
+        ("template", Some(json!(template))),
+    ]);
+    forward(registry, &proj, &format!("resource/{action}"), a).await
 }
 
-/// Desenvuelve la respuesta del plugin: content[0].text como JSON dict.
-fn unwrap_result(raw: &Value) -> Value {
-    // El plugin responde CallToolResult:
-    // {"content": [{"type":"text","text":"{...json...}"}], "structuredContent": ...}
-    if let Some(content) = raw.get("content").and_then(|c| c.as_array()) {
-        for item in content {
-            if let Some(text) = item.get("text").and_then(|t| t.as_str()) {
-                if let Ok(parsed) = serde_json::from_str::<Value>(text) {
-                    return parsed;
-                }
-            }
+// ============================================================
+// PROJECT
+// ============================================================
+
+#[tool(description = "Config proyecto (v4): setting|autoload|remove_autoload|input_map|shader_global")]
+#[allow(clippy::too_many_arguments)]
+async fn project_tool(
+    action: String,
+    project_path: Option<String>,
+    setting_name: Option<String>,
+    value: Option<Value>,
+    autoload_name: Option<String>,
+    script_path: Option<String>,
+    global_name: Option<String>,
+    r#type: Option<String>,
+    action_name: Option<String>,
+    event: Option<Value>,
+) -> Result<Value, ToolError> {
+    let proj = resolve_project(project_path.as_deref())?;
+    let registry = EditorRegistry::global();
+    let a = args(&[
+        ("setting_name", setting_name.map(Value::String)),
+        ("value", value),
+        ("autoload_name", autoload_name.map(Value::String)),
+        ("script_path", script_path.map(Value::String)),
+        ("global_name", global_name.map(Value::String)),
+        ("type", r#type.map(Value::String)),
+        ("action_name", action_name.map(Value::String)),
+        ("event", event),
+    ]);
+    forward(registry, &proj, &format!("project/{action}"), a).await
+}
+
+// ============================================================
+// SHADER
+// ============================================================
+
+#[tool(description = "Shaders y materiales (v4): create|edit|validate|material|uniform")]
+#[allow(clippy::too_many_arguments)]
+async fn shader_tool(
+    action: String,
+    project_path: Option<String>,
+    shader_path: Option<String>,
+    shader_type: String,
+    code: Option<String>,
+    append: bool,
+    node_path: Option<String>,
+    material_name: String,
+    uniforms: Option<Value>,
+    uniform_name: Option<String>,
+    value: Option<Value>,
+) -> Result<Value, ToolError> {
+    let proj = resolve_project(project_path.as_deref())?;
+    let registry = EditorRegistry::global();
+    let a = args(&[
+        ("shader_path", shader_path.map(Value::String)),
+        ("shader_type", Some(json!(shader_type))),
+        ("code", code.map(Value::String)),
+        ("append", Some(json!(append))),
+        ("node_path", node_path.map(Value::String)),
+        ("material_name", Some(json!(material_name))),
+        ("uniforms", uniforms),
+        ("uniform_name", uniform_name.map(Value::String)),
+        ("value", value),
+    ]);
+    forward(registry, &proj, &format!("shader/{action}"), a).await
+}
+
+// ============================================================
+// ANIMATION
+// ============================================================
+
+#[tool(description = "Animaciones (v4): create_player|create|add_track|add_key|state_machine")]
+#[allow(clippy::too_many_arguments)]
+async fn animation_tool(
+    action: String,
+    project_path: Option<String>,
+    parent_path: String,
+    player_name: String,
+    player_path: Option<String>,
+    anim_name: Option<String>,
+    length: f64,
+    loop_anim: bool,
+    track_type: String,
+    node_path: Option<String>,
+    property: Option<String>,
+    track_idx: i64,
+    time: f64,
+    value: Option<Value>,
+    transition: f64,
+    states: Option<Value>,
+    transitions: Option<Value>,
+) -> Result<Value, ToolError> {
+    let proj = resolve_project(project_path.as_deref())?;
+    let registry = EditorRegistry::global();
+    let a = args(&[
+        ("parent_path", Some(json!(parent_path))),
+        ("player_name", Some(json!(player_name))),
+        ("player_path", player_path.map(Value::String)),
+        ("anim_name", anim_name.map(Value::String)),
+        ("length", Some(json!(length))),
+        ("loop", Some(json!(loop_anim))),
+        ("track_type", Some(json!(track_type))),
+        ("node_path", node_path.map(Value::String)),
+        ("property", property.map(Value::String)),
+        ("track_idx", Some(json!(track_idx))),
+        ("time", Some(json!(time))),
+        ("value", value),
+        ("transition", Some(json!(transition))),
+        ("states", states),
+        ("transitions", transitions),
+    ]);
+    forward(registry, &proj, &format!("animation/{action}"), a).await
+}
+
+// ============================================================
+// SKELETON
+// ============================================================
+
+#[tool(description = "Esqueletos 2D/3D (v4): skeleton_create|skeleton_add_bone|skeleton_set_rest|skeleton_skin|skeleton_attachment")]
+#[allow(clippy::too_many_arguments)]
+async fn skeleton_tool(
+    action: String,
+    project_path: Option<String>,
+    parent_path: String,
+    skeleton_name: String,
+    is_3d: bool,
+    skeleton_path: Option<String>,
+    bone_name: Option<String>,
+    rest_transform: Option<Value>,
+    length: f64,
+    bone_angle: f64,
+    polygon_path: Option<String>,
+    bone_weights: Option<Value>,
+    attachment_name: String,
+) -> Result<Value, ToolError> {
+    let proj = resolve_project(project_path.as_deref())?;
+    let registry = EditorRegistry::global();
+    let a = args(&[
+        ("parent_path", Some(json!(parent_path))),
+        ("skeleton_name", Some(json!(skeleton_name))),
+        ("is_3d", Some(json!(is_3d))),
+        ("skeleton_path", skeleton_path.map(Value::String)),
+        ("bone_name", bone_name.map(Value::String)),
+        ("rest_transform", rest_transform),
+        ("length", Some(json!(length))),
+        ("bone_angle", Some(json!(bone_angle))),
+        ("polygon_path", polygon_path.map(Value::String)),
+        ("bone_weights", bone_weights),
+        ("attachment_name", Some(json!(attachment_name))),
+    ]);
+    forward(registry, &proj, &format!("skeleton/{action}"), a).await
+}
+
+// ============================================================
+// TILEMAP
+// ============================================================
+
+#[tool(description = "TileMaps/TileSets (v4): inspect_set|inspect_map|set_cell|terrain|pattern")]
+#[allow(clippy::too_many_arguments)]
+async fn tilemap_tool(
+    action: String,
+    project_path: Option<String>,
+    tileset_path: Option<String>,
+    tilemap_path: Option<String>,
+    layer: i64,
+    coords: Option<Value>,
+    atlas_coords: Option<Value>,
+    source_id: i64,
+    alternative_tile: i64,
+    cells: Option<Value>,
+    terrain_set: i64,
+    terrain: i64,
+    region: Option<Value>,
+    pattern_name: String,
+) -> Result<Value, ToolError> {
+    let proj = resolve_project(project_path.as_deref())?;
+    let registry = EditorRegistry::global();
+    let a = args(&[
+        ("tileset_path", tileset_path.map(Value::String)),
+        ("tilemap_path", tilemap_path.map(Value::String)),
+        ("layer", Some(json!(layer))),
+        ("coords", coords),
+        ("atlas_coords", atlas_coords),
+        ("source_id", Some(json!(source_id))),
+        ("alternative_tile", Some(json!(alternative_tile))),
+        ("cells", cells),
+        ("terrain_set", Some(json!(terrain_set))),
+        ("terrain", Some(json!(terrain))),
+        ("region", region),
+        ("pattern_name", Some(json!(pattern_name))),
+    ]);
+    forward(registry, &proj, &format!("tilemap/{action}"), a).await
+}
+
+// ============================================================
+// DEBUG
+// ============================================================
+
+#[tool(description = "Depuración (v4, editor real): run_scene|stop_scene|is_playing|get_editor_errors")]
+async fn debug_tool(
+    action: String,
+    project_path: Option<String>,
+    scene_path: Option<String>,
+) -> Result<Value, ToolError> {
+    let proj = resolve_project(project_path.as_deref())?;
+    let registry = EditorRegistry::global();
+    let a = args(&[("scene_path", scene_path.map(Value::String))]);
+    forward(registry, &proj, &format!("debug/{action}"), a).await
+}
+
+// ============================================================
+// VALIDATE
+// ============================================================
+
+#[tool(description = "Validación (v4): scene|script|node|resource")]
+async fn validate_tool(
+    action: String,
+    project_path: Option<String>,
+    scene_path: Option<String>,
+    script_path: Option<String>,
+    node_path: Option<String>,
+    resource_path: Option<String>,
+) -> Result<Value, ToolError> {
+    let proj = resolve_project(project_path.as_deref())?;
+    let registry = EditorRegistry::global();
+    let a = args(&[
+        ("scene_path", scene_path.map(Value::String)),
+        ("script_path", script_path.map(Value::String)),
+        ("node_path", node_path.map(Value::String)),
+        ("resource_path", resource_path.map(Value::String)),
+    ]);
+    forward(registry, &proj, &format!("validate/{action}"), a).await
+}
+
+// ============================================================
+// SIGNAL
+// ============================================================
+
+#[tool(description = "Señales (v4): connect|disconnect|list|set_script")]
+#[allow(clippy::too_many_arguments)]
+async fn signal(
+    action: String,
+    project_path: Option<String>,
+    from_node: Option<String>,
+    to_node: Option<String>,
+    signal_name: Option<String>,
+    method: Option<String>,
+    node_path: Option<String>,
+    script_path: Option<String>,
+) -> Result<Value, ToolError> {
+    let proj = resolve_project(project_path.as_deref())?;
+    let registry = EditorRegistry::global();
+    let a = args(&[
+        ("from_node", from_node.map(Value::String)),
+        ("to_node", to_node.map(Value::String)),
+        ("signal_name", signal_name.map(Value::String)),
+        ("method", method.map(Value::String)),
+        ("node_path", node_path.map(Value::String)),
+        ("script_path", script_path.map(Value::String)),
+    ]);
+    forward(registry, &proj, &format!("signal/{action}"), a).await
+}
+
+// ============================================================
+// ORCHESTRATE (batch)
+// ============================================================
+
+#[tool(description = "Orquestar (v4): múltiples ops en una llamada. plan: {ops:[{tool,args}]}")]
+async fn orchestrate(
+    project_path: Option<String>,
+    plan: Option<Value>,
+    plan_file: Option<String>,
+    on_error: String,
+    _auto_save: bool,
+) -> Result<Value, ToolError> {
+    let proj = resolve_project(project_path.as_deref())?;
+    let registry = EditorRegistry::global();
+
+    // plan puede venir inline (Value) o por archivo (plan_file) — la ruta
+    // plan_file evita el JSON gigante en el tool-call (dicts anidados).
+    let plan_value = if let Some(pf) = plan_file {
+        let content = std::fs::read_to_string(&pf).map_err(|e| {
+            ToolError::invalid_params(format!("plan_file not readable: {e}"))
+        })?;
+        serde_json::from_str::<Value>(&content).map_err(|e| {
+            ToolError::invalid_params(format!("plan_file invalid JSON: {e}"))
+        })?
+    } else {
+        plan.unwrap_or(Value::Null)
+    };
+
+    let ops: Vec<Value> = plan_value
+        .get("ops")
+        .and_then(|o| o.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    if ops.is_empty() {
+        return Err(ToolError::invalid_params(
+            "plan.ops required (lista de {tool, args})",
+        ));
+    }
+
+    let mut results = serde_json::Map::new();
+    for (i, op) in ops.iter().enumerate() {
+        let tool_name = op.get("tool").and_then(|t| t.as_str()).ok_or_else(|| {
+            ToolError::invalid_params(format!("op[{i}] missing 'tool'"))
+        })?;
+        let op_args = op.get("args").cloned().unwrap_or(Value::Null);
+        let raw = registry
+            .call_tool(tool_name, op_args, &proj)
+            .await
+            .map_err(ToolError::internal)?;
+        let result = unwrap_result(&raw);
+        let ok = result.get("ok").and_then(|o| o.as_bool()).unwrap_or(false);
+        results.insert(i.to_string(), result);
+        if on_error == "stop" && !ok {
+            break;
         }
     }
-    raw.clone()
+
+    let count = results.len();
+    Ok(json!({
+        "ok": true,
+        "results": Value::Object(results),
+        "count": count,
+    }))
+}
+
+// ============================================================
+// VISION (Fase 3 §13.6)
+// ============================================================
+
+#[tool(description = "NIVEL 0: mapa textual de coordenadas de la escena (barato)")]
+async fn scene_coords(
+    project_path: Option<String>,
+    max_depth: i64,
+) -> Result<Value, ToolError> {
+    let proj = resolve_project(project_path.as_deref())?;
+    let registry = EditorRegistry::global();
+    let a = args(&[("max_depth", Some(json!(max_depth)))]);
+    forward(registry, &proj, "visual/scene_coords", a).await
+}
+
+#[tool(description = "NIVEL 1: resumen textual de la escena — conteo por tipo")]
+async fn visual_scene_summary(project_path: Option<String>) -> Result<Value, ToolError> {
+    let proj = resolve_project(project_path.as_deref())?;
+    let registry = EditorRegistry::global();
+    forward(registry, &proj, "visual/scene_summary", Value::Null).await
+}
+
+#[tool(description = "NIVEL 1: árbol ASCII de la escena (sin imagen)")]
+async fn visual_ascii_scene(
+    project_path: Option<String>,
+    max_depth: i64,
+) -> Result<Value, ToolError> {
+    let proj = resolve_project(project_path.as_deref())?;
+    let registry = EditorRegistry::global();
+    let a = args(&[("max_depth", Some(json!(max_depth)))]);
+    forward(registry, &proj, "visual/scene_ascii", a).await
+}
+
+#[tool(description = "NIVEL 2/3: captura el viewport REAL del editor (2d|3d) — image_content directo")]
+async fn visual_capture(
+    project_path: Option<String>,
+    viewport: String,
+    max_side: i64,
+) -> Result<Value, ToolError> {
+    let proj = resolve_project(project_path.as_deref())?;
+    let registry = EditorRegistry::global();
+    let a = args(&[
+        ("viewport", Some(json!(viewport))),
+        ("max_side", Some(json!(max_side))),
+    ]);
+    forward(registry, &proj, "visual/capture", a).await
+}
+
+#[tool(description = "NIVEL 3: captura enfocada en un nodo (framing)")]
+async fn visual_node(
+    project_path: Option<String>,
+    node_path: String,
+    viewport: String,
+    max_side: i64,
+) -> Result<Value, ToolError> {
+    let proj = resolve_project(project_path.as_deref())?;
+    let registry = EditorRegistry::global();
+    let a = args(&[
+        ("node_path", Some(json!(node_path))),
+        ("viewport", Some(json!(viewport))),
+        ("max_side", Some(json!(max_side))),
+    ]);
+    forward(registry, &proj, "visual/capture_node", a).await
+}
+
+#[tool(description = "Presupuesto de tokens de visión por sesión (RAM, ADR-004)")]
+async fn vision_budget(
+    project_path: Option<String>,
+    tokens: Option<f64>,
+) -> Result<Value, ToolError> {
+    // En Rust el presupuesto vive en el State del Context — reenviamos al
+    // plugin para mantener paridad con el bridge (que lo trackea en RAM).
+    let proj = resolve_project(project_path.as_deref())?;
+    let registry = EditorRegistry::global();
+    let a = args(&[("tokens", tokens.map(Value::from))]);
+    forward(registry, &proj, "visual/vision_budget", a).await
+}
+
+#[tool(description = "Cache de visión: consultar entradas o limpiarla (clear=true)")]
+async fn vision_cache(
+    project_path: Option<String>,
+    clear: bool,
+) -> Result<Value, ToolError> {
+    let proj = resolve_project(project_path.as_deref())?;
+    let registry = EditorRegistry::global();
+    let a = args(&[("clear", Some(json!(clear)))]);
+    forward(registry, &proj, "visual/vision_cache", a).await
+}
+
+// ============================================================
+// HEALTH
+// ============================================================
+
+#[tool(description = "Health check del server y del editor")]
+async fn health(project_path: Option<String>) -> Result<Value, ToolError> {
+    let registry = EditorRegistry::global();
+    let editors = registry.connected_projects().await;
+    let project_connected = match project_path.as_deref() {
+        Some(p) => registry.has_editor(p).await,
+        None => false,
+    };
+    Ok(json!({
+        "ok": true,
+        "server": "heren-server (Rust)",
+        "version": env!("CARGO_PKG_VERSION"),
+        "connected_projects": editors,
+        "project_connected": project_connected,
+    }))
 }
 
 /// Punto de entrada del binario.
@@ -167,8 +658,6 @@ pub async fn run() -> Result<(), ServerError> {
     EditorRegistry::init_global();
 
     // WS plugin server: el EditorPlugin Godot conecta aquí (patrón gopeak).
-    // El plugin manda notifications/godot_ready con su project_path → se
-    // registra en el registry → las tools scene/node reenvían por WS.
     let ws_addr = std::env::var("HEREN_WS_ADDR").unwrap_or_else(|_| "127.0.0.1:9099".into());
     let ws_addr_clone = ws_addr.clone();
     tokio::spawn(async move {
@@ -176,7 +665,6 @@ pub async fn run() -> Result<(), ServerError> {
             eprintln!("[heren-server] WS plugin server error: {e}");
         }
     });
-    info!(ws_addr = %ws_addr, "WS plugin server spawned");
 
     // MCP server por stdio (OpenCode). Este bloquea hasta que termine.
     flojo_run_stdio(Heren::new()).await
@@ -188,17 +676,27 @@ mod tests {
 
     #[test]
     fn unwrap_result_parses_text_content() {
-        let raw = serde_json::json!({
+        let raw = json!({
             "content": [{"type": "text", "text": "{\"ok\":true,\"a\":1}"}],
             "structuredContent": null
         });
         let out = unwrap_result(&raw);
-        assert_eq!(out, serde_json::json!({"ok": true, "a": 1}));
+        assert_eq!(out, json!({"ok": true, "a": 1}));
+    }
+
+    #[test]
+    fn unwrap_result_extracts_image_base64() {
+        let raw = json!({
+            "content": [{"type": "text", "text": "hi", "__image_base64": "AAAA", "__image_format": "png"}]
+        });
+        let out = unwrap_result(&raw);
+        assert_eq!(out["__image_base64"], "AAAA");
+        assert_eq!(out["__image_format"], "png");
     }
 
     #[test]
     fn unwrap_result_passthrough_non_text() {
-        let raw = serde_json::json!({"raw": [1, 2, 3]});
+        let raw = json!({"raw": [1, 2, 3]});
         assert_eq!(unwrap_result(&raw), raw);
     }
 }
