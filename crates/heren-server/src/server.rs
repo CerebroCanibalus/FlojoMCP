@@ -24,10 +24,16 @@ fn resolve_project(project_path: Option<&str>) -> Result<String, ToolError> {
 }
 
 /// Construye un args dict con los campos no-nulos.
+/// IMPORTANTE (fix C1/C2): las keys None se OMITEN, no se insertan como
+/// Value::Null. Antes `project/setting` get recibía `"value":null` y
+/// `handle_setting` lo interpretaba como set (borraba el setting); además
+/// `str(null)` en GDScript = `"<null>"` rompía los guards `if x == ""`.
 fn args(entries: &[(&str, Option<Value>)]) -> Value {
     let mut m = serde_json::Map::new();
     for (k, v) in entries {
-        m.insert(k.to_string(), v.clone().unwrap_or(Value::Null));
+        if let Some(val) = v {
+            m.insert(k.to_string(), val.clone());
+        }
     }
     Value::Object(m)
 }
@@ -108,15 +114,22 @@ async fn session(
             // Auto-launch del editor (port de godot_launcher.py).
             let proj = resolve_project(project_path.as_deref())?;
             let port = ws_port();
-            let (launched, msg) =
-                crate::launcher::launch_editor(&proj, port, godot_path.as_deref());
+            // Si hay un editor del proyecto YA conectado, se reutiliza; si hay
+            // un proceso zombie sin conectar, launch_editor lo mata y relanza.
+            let editor_connected = registry.has_editor(&proj).await;
+            let (launched, msg) = crate::launcher::launch_editor(
+                &proj,
+                port,
+                godot_path.as_deref(),
+                editor_connected,
+            );
             Ok(json!({
                 "ok": true,
                 "project_path": proj,
                 "daemon_active": true,
                 "launched": launched,
                 "message": msg,
-                "note": "editor abierto/reutilizado — el plugin conecta al WS server automáticamente",
+                "note": "editor abierto/reutilizado — el plugin conecta al WS server automáticamente; si un editor viejo tenía plugin roto se relanza limpio",
             }))
         }
         "close" => {
@@ -479,7 +492,9 @@ async fn shader(
 // ANIMATION
 // ============================================================
 
-#[tool(description = "Animaciones (v4): create_player|create|add_track|add_key|state_machine")]
+#[tool(
+    description = "Animaciones (v4): create_player|create|add_track|add_key|state_machine|play|stop|seek|speed|get_animations|get_tracks|get_keyframes|get_state_machine|remove_track|remove_key|update_key|update_props|one_shot|tween|record|from_path|loop_pose|preview|curve|capture_pose|tree_activate|tree_travel|tree_set_param|tree_get_param"
+)]
 #[allow(clippy::too_many_arguments)]
 async fn animation(
     action: String,
@@ -499,6 +514,52 @@ async fn animation(
     transition: f64,
     states: Option<Value>,
     transitions: Option<Value>,
+    custom_blend: f64,
+    speed: f64,
+    tree_path: Option<String>,
+    graph_type: String,
+    parameters: Option<Value>,
+    nodes: Option<Value>,
+    connections: Option<Value>,
+    points: Option<Value>,
+    key_idx: i64,
+    loop_mode: String,
+    tracks: Option<Value>,
+    duration: f64,
+    to: Option<Value>,
+    from: Option<Value>,
+    easing: String,
+    fps: f64,
+    path_path: Option<String>,
+    amplitude: f64,
+    frequency: f64,
+    axis: String,
+    skeleton_path: Option<String>,
+    bone_name: Option<String>,
+    transform: Option<Value>,
+    ik_name: String,
+    root_bone: String,
+    tip_bone: String,
+    target_path: Option<String>,
+    interpolation: f64,
+    max_iterations: i64,
+    override_tip_basis: bool,
+    start: bool,
+    bones: Option<Value>,
+    chain: Option<Value>,
+    from_bone: Option<String>,
+    depth: i64,
+    dim: String,
+    with_image: bool,
+    state: String,
+    name: String,
+    target_position: Option<Value>,
+    use_magnet: bool,
+    magnet: Option<Value>,
+    influence: f64,
+    min_distance: f64,
+    weights: Option<Value>,
+    active: bool,
 ) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
@@ -518,6 +579,52 @@ async fn animation(
         ("transition", Some(json!(transition))),
         ("states", states),
         ("transitions", transitions),
+        ("custom_blend", Some(json!(custom_blend))),
+        ("speed", Some(json!(speed))),
+        ("tree_path", tree_path.map(Value::String)),
+        ("graph_type", Some(json!(graph_type))),
+        ("parameters", parameters),
+        ("nodes", nodes),
+        ("connections", connections),
+        ("points", points),
+        ("key_idx", Some(json!(key_idx))),
+        ("loop_mode", Some(json!(loop_mode))),
+        ("tracks", tracks),
+        ("duration", Some(json!(duration))),
+        ("to", to),
+        ("from", from),
+        ("easing", Some(json!(easing))),
+        ("fps", Some(json!(fps))),
+        ("path_path", path_path.map(Value::String)),
+        ("amplitude", Some(json!(amplitude))),
+        ("frequency", Some(json!(frequency))),
+        ("axis", Some(json!(axis))),
+        ("skeleton_path", skeleton_path.map(Value::String)),
+        ("bone_name", bone_name.map(Value::String)),
+        ("transform", transform),
+        ("ik_name", Some(json!(ik_name))),
+        ("root_bone", Some(json!(root_bone))),
+        ("tip_bone", Some(json!(tip_bone))),
+        ("target_path", target_path.map(Value::String)),
+        ("interpolation", Some(json!(interpolation))),
+        ("max_iterations", Some(json!(max_iterations))),
+        ("override_tip_basis", Some(json!(override_tip_basis))),
+        ("start", Some(json!(start))),
+        ("bones", bones),
+        ("chain", chain),
+        ("from_bone", from_bone.map(Value::String)),
+        ("depth", Some(json!(depth))),
+        ("dim", Some(json!(dim))),
+        ("with_image", Some(json!(with_image))),
+        ("state", Some(json!(state))),
+        ("name", Some(json!(name))),
+        ("target_position", target_position),
+        ("use_magnet", Some(json!(use_magnet))),
+        ("magnet", magnet),
+        ("influence", Some(json!(influence))),
+        ("min_distance", Some(json!(min_distance))),
+        ("weights", weights),
+        ("active", Some(json!(active))),
     ]);
     forward(registry, &proj, &format!("animation/{action}"), a).await
 }
@@ -527,7 +634,7 @@ async fn animation(
 // ============================================================
 
 #[tool(
-    description = "Esqueletos 2D/3D (v4): skeleton_create|skeleton_add_bone|skeleton_set_rest|skeleton_skin|skeleton_attachment"
+    description = "Esqueletos 2D/3D (v4): skeleton_create|skeleton_add_bone|skeleton_set_rest|skeleton_skin|skeleton_attachment|skeleton_get_bones|skeleton_get_pose|skeleton_set_pose|skeleton_ik|skeleton_fabrik|capture_pose"
 )]
 #[allow(clippy::too_many_arguments)]
 async fn skeleton(
@@ -544,6 +651,25 @@ async fn skeleton(
     polygon_path: Option<String>,
     bone_weights: Option<Value>,
     attachment_name: String,
+    transform: Option<Value>,
+    ik_name: String,
+    root_bone: String,
+    tip_bone: String,
+    target_path: Option<String>,
+    interpolation: f64,
+    max_iterations: i64,
+    override_tip_basis: bool,
+    start: bool,
+    target_position: Option<Value>,
+    use_magnet: bool,
+    magnet: Option<Value>,
+    influence: f64,
+    min_distance: f64,
+    weights: Option<Value>,
+    bones: Option<Value>,
+    chain: Option<Value>,
+    from_bone: Option<String>,
+    depth: i64,
 ) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
@@ -559,6 +685,25 @@ async fn skeleton(
         ("polygon_path", polygon_path.map(Value::String)),
         ("bone_weights", bone_weights),
         ("attachment_name", Some(json!(attachment_name))),
+        ("transform", transform),
+        ("ik_name", Some(json!(ik_name))),
+        ("root_bone", Some(json!(root_bone))),
+        ("tip_bone", Some(json!(tip_bone))),
+        ("target_path", target_path.map(Value::String)),
+        ("interpolation", Some(json!(interpolation))),
+        ("max_iterations", Some(json!(max_iterations))),
+        ("override_tip_basis", Some(json!(override_tip_basis))),
+        ("start", Some(json!(start))),
+        ("target_position", target_position),
+        ("use_magnet", Some(json!(use_magnet))),
+        ("magnet", magnet),
+        ("influence", Some(json!(influence))),
+        ("min_distance", Some(json!(min_distance))),
+        ("weights", weights),
+        ("bones", bones),
+        ("chain", chain),
+        ("from_bone", from_bone.map(Value::String)),
+        ("depth", Some(json!(depth))),
     ]);
     forward(registry, &proj, &format!("skeleton/{action}"), a).await
 }
@@ -758,6 +903,7 @@ async fn visual(
     node_path: Option<String>,
     tokens: Option<f64>,
     clear: bool,
+    animation: Option<Value>,
 ) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
@@ -783,6 +929,7 @@ async fn visual(
         ("node_path", node_path.map(Value::String)),
         ("tokens", tokens.map(Value::from)),
         ("clear", Some(json!(clear))),
+        ("animation", animation),
     ]);
     forward(registry, &proj, handler, a).await
 }
