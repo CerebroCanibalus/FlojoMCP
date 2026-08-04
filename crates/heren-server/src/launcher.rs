@@ -195,16 +195,18 @@ pub fn godot_processes_for(project_path: &str) -> Vec<u32> {
         if let Ok(out) = out {
             let stdout = String::from_utf8_lossy(&out.stdout);
             for line in stdout.lines().skip(1) {
+                // CSV de wmic: `Node,CommandLine,ProcessId` →
+                // parts[0]=Node, parts[1]=CommandLine, parts[2]=ProcessId.
                 let parts: Vec<&str> = line.splitn(3, ',').collect();
                 if parts.len() < 3 {
                     continue;
                 }
-                let cmd = parts[2].to_lowercase();
+                let cmd = parts[1].to_lowercase();
                 if !cmd.contains("--editor") && !cmd.contains("--path") {
                     continue;
                 }
                 if cmd.contains(&proj_norm) {
-                    if let Ok(pid) = parts[1].trim().parse::<u32>() {
+                    if let Ok(pid) = parts[2].trim().parse::<u32>() {
                         pids.push(pid);
                     }
                 }
@@ -234,7 +236,17 @@ pub fn is_editor_running(project_path: &str) -> bool {
 
 /// Lanza el editor Godot con el plugin para el proyecto.
 /// No duplica si ya está corriendo (devuelve (false, "already running")).
-pub fn launch_editor(project_path: &str, port: u16, godot_path: Option<&str>) -> (bool, String) {
+///
+/// Robusto frente a "editor zombie": `editor_connected` indica si el proceso
+/// Godot del proyecto (si existe) está YA conectado al WS. Si hay un proceso
+/// pero NO conectado (plugin obsoleto/roto o editor colgado), lo matamos y
+/// lanzamos uno nuevo limpio. La conexión se evalúa antes de llamar (async).
+pub fn launch_editor(
+    project_path: &str,
+    port: u16,
+    godot_path: Option<&str>,
+    editor_connected: bool,
+) -> (bool, String) {
     let godot = match godot_path {
         Some(p) if !p.is_empty() => Some(p.to_string()),
         _ => find_godot_executable(),
@@ -245,14 +257,32 @@ pub fn launch_editor(project_path: &str, port: u16, godot_path: Option<&str>) ->
     if !Path::new(project_path).exists() {
         return (false, format!("project not found: {project_path}"));
     }
-    if is_editor_running(project_path) {
-        info!(project_path, "editor already running; reusing");
-        return (false, "already running".into());
-    }
-
+    // Siempre sincronizar el plugin al proyecto antes de lanzar, para que el
+    // editor cargue handlers ACTUALIZADOS (evita editor zombie con plugin viejo).
     ensure_plugin_installed(project_path);
     enable_plugin_in_project(project_path);
     write_last_project(project_path);
+
+    // Si ya hay proceso Godot del proyecto:
+    //  - Si está CONECTADO al WS -> reutilizarlo (no duplicar).
+    //  - Si NO está conectado (zombie: plugin roto/obsoleto/editor colgado)
+    //    -> matarlo y lanzar limpio.
+    if is_editor_running(project_path) {
+        if editor_connected {
+            info!(
+                project_path,
+                "editor already running AND connected; reusing"
+            );
+            return (false, "already running (connected)".into());
+        }
+        info!(
+            project_path,
+            "editor running but NOT connected; killing zombie and relaunching"
+        );
+        close_editor(project_path);
+        // dar tiempo a que libere el lock
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    }
 
     info!(godot = %godot, project_path, "launching Godot editor");
     let mut cmd = Command::new(&godot);
@@ -396,5 +426,31 @@ mod tests {
             normalize_cmd_path(r"D:\proj"),
             normalize_cmd_path("D:/proj/")
         );
+    }
+
+    /// El CSV real de wmic es `Node,CommandLine,ProcessId`. El parser debe
+    /// tomar la CommandLine (parts[1]) y el PID (parts[2]) — no al revés.
+    /// Bug 2026-08-04: índices invertidos → godot_processes_for() siempre
+    /// vacío → session/open lanzaba un editor duplicado con el original abierto.
+    #[test]
+    fn wmic_csv_parse_extracts_pid() {
+        let line = r#"DESKTOP-C36BCKD,"D:\Mis Juegos\Godot\Godot_v4.7.1-stable_win64.exe" --editor --path "D:/Mis Juegos/project_rat",15884"#;
+        let parts: Vec<&str> = line.splitn(3, ',').collect();
+        assert_eq!(parts.len(), 3, "debe haber Node,CommandLine,ProcessId");
+        let cmd = parts[1].to_lowercase();
+        assert!(cmd.contains("--editor"), "CommandLine debe contener --editor");
+        assert!(cmd.contains("d:/mis juegos/project_rat"), "CommandLine debe contener el path del proyecto");
+        let pid: u32 = parts[2].trim().parse().expect("PID debe parsear a u32");
+        assert_eq!(pid, 15884);
+    }
+
+    /// Un editor ya abierto para el proyecto debe detectarse (no duplicar).
+    #[test]
+    fn wmic_csv_editor_detected_for_project() {
+        let line = r#"DESKTOP-C36BCKD,"D:\Mis Juegos\Godot\Godot_v4.7.1-stable_win64.exe" --editor --path "D:/Mis Juegos/project_rat",15884"#;
+        let proj_norm = normalize_cmd_path(r"D:\Mis Juegos\project_rat");
+        let parts: Vec<&str> = line.splitn(3, ',').collect();
+        let cmd = parts[1].to_lowercase();
+        assert!(cmd.contains(&proj_norm), "cmd {cmd} debe contener {proj_norm}");
     }
 }
