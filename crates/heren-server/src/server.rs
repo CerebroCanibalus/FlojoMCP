@@ -120,7 +120,9 @@ fn unwrap_result(raw: &Value) -> Value {
 // SESSION
 // ============================================================
 
-#[tool(description = "Gestion de sesiones v4: open|close|list|info|health")]
+#[tool(
+    description = "Gestion de sesiones v4: open|reopen|close|list|info|health — reopen mata el editor y relanza limpio (tras settings restart_required)"
+)]
 async fn session(
     action: String,
     project_path: Option<String>,
@@ -171,6 +173,32 @@ async fn session(
                 "launched": launched,
                 "message": msg,
                 "note": "editor abierto/reutilizado — el plugin conecta al WS server automáticamente; si un editor viejo tenía plugin roto se relanza limpio",
+            }))
+        }
+        "reopen" => {
+            // Recarga limpia: mata el editor (aunque esté conectado) y relanza.
+            // Usado tras settings read-at-startup que devuelven
+            // restart_required: true. Reusa el contexto del proyecto — el
+            // agente NO repite project_path.
+            let proj = resolve_project(project_path.as_deref())?;
+            let port = ws_port();
+            let killed = crate::launcher::close_editor(&proj);
+            if killed {
+                // esperar a que libere el lock
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+            }
+            let (launched, msg) = crate::launcher::launch_editor(
+                &proj,
+                port,
+                godot_path.as_deref(),
+                false, // tras el kill nunca hay editor conectado
+            );
+            Ok(json!({
+                "ok": true,
+                "project_path": proj,
+                "killed_editor": killed,
+                "launched": launched,
+                "message": msg,
             }))
         }
         "close" => {
@@ -332,20 +360,26 @@ async fn resource(
 // ============================================================
 
 #[tool(
-    description = "Config proyecto (v4): create|setup_plugin|setting|autoload|remove_autoload|input_map|shader_global"
+    description = "Config proyecto (v4): create|setup_plugin|setting(op=get/set/list/delete/set_multi)|autoload|remove_autoload|input_map(type=add/get/list/add_event/set_events/remove_event/set_deadzone/set_event/remove)|shader_global"
 )]
 #[allow(clippy::too_many_arguments)]
 async fn project(
     action: String,
     project_path: Option<String>,
+    op: Option<String>,
     setting_name: Option<String>,
     value: Option<Value>,
+    values: Option<Value>,
+    prefix: Option<String>,
     autoload_name: Option<String>,
     script_path: Option<String>,
     global_name: Option<String>,
     r#type: Option<String>,
     action_name: Option<String>,
     event: Option<Value>,
+    events: Option<Value>,
+    deadzone: Option<f64>,
+    index: Option<i64>,
     project_name: Option<String>,
     main_scene: Option<String>,
     root_type: Option<String>,
@@ -376,14 +410,20 @@ async fn project(
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
     let a = args(&[
+        ("op", op.map(Value::String)),
         ("setting_name", setting_name.map(Value::String)),
         ("value", value),
+        ("values", values),
+        ("prefix", prefix.map(Value::String)),
         ("autoload_name", autoload_name.map(Value::String)),
         ("script_path", script_path.map(Value::String)),
         ("global_name", global_name.map(Value::String)),
         ("type", r#type.map(Value::String)),
         ("action_name", action_name.map(Value::String)),
         ("event", event),
+        ("events", events),
+        ("deadzone", deadzone.map(|d| json!(d))),
+        ("index", index.map(|i| json!(i))),
     ]);
     forward(registry, &proj, &format!("project/{action}"), a).await
 }

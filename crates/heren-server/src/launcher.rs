@@ -76,18 +76,18 @@ pub fn find_godot_executable() -> Option<String> {
     None
 }
 
-/// Copia addons/heren/ al proyecto si falta o está incompleto.
-/// Devuelve (instalado, msg). Verifica TODOS los archivos fuente (no solo
-/// plugin.cfg) para detectar instalaciones parciales y re-copiarlas.
+/// Copia addons/heren/ al proyecto SIEMPRE (reemplazo completo), aunque ya
+/// esté instalado. El plugin SOURCE es la única verdad: cada llamada del
+/// install tool / launch_editor sincroniza handlers ACTUALIZADOS. Decisión
+/// del General (2026-08-04): NUNCA confiar en "ya está instalado" — el editor
+/// puede llevar un plugin obsoleto que rompa la conexión en silencio.
+/// Devuelve (instalado, msg).
 pub fn ensure_plugin_installed(project_path: &str) -> (bool, String) {
     let src = plugin_source();
     if !src.join("plugin.cfg").exists() {
         return (false, "plugin source not found".into());
     }
     let dst = Path::new(project_path).join("addons").join("heren");
-    if dst.join("plugin.cfg").exists() && source_files_match(&src, &dst) {
-        return (false, "already installed".into());
-    }
     if let Some(parent) = dst.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -95,34 +95,9 @@ pub fn ensure_plugin_installed(project_path: &str) -> (bool, String) {
         let _ = std::fs::remove_dir_all(&dst);
     }
     match copy_dir_recursive(&src, &dst) {
-        Ok(()) => (true, format!("installed from {}", src.display())),
+        Ok(()) => (true, format!("installed (replace) from {}", src.display())),
         Err(e) => (false, format!("copy failed: {e}")),
     }
-}
-
-/// ¿Todos los archivos .gd de `src` existen en `dst`? (instalación completa)
-fn source_files_match(src: &Path, dst: &Path) -> bool {
-    fn collect(root: &Path) -> Vec<PathBuf> {
-        let mut out = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(root) {
-            for e in entries.flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    out.extend(collect(&p));
-                } else {
-                    out.push(p);
-                }
-            }
-        }
-        out
-    }
-    for f in collect(src) {
-        let rel = f.strip_prefix(src).unwrap_or(&f);
-        if !dst.join(rel).exists() {
-            return false;
-        }
-    }
-    true
 }
 
 /// Añade [editor_plugins] enabled=PackedStringArray(...) a project.godot.
@@ -438,8 +413,14 @@ mod tests {
         let parts: Vec<&str> = line.splitn(3, ',').collect();
         assert_eq!(parts.len(), 3, "debe haber Node,CommandLine,ProcessId");
         let cmd = parts[1].to_lowercase();
-        assert!(cmd.contains("--editor"), "CommandLine debe contener --editor");
-        assert!(cmd.contains("d:/mis juegos/project_rat"), "CommandLine debe contener el path del proyecto");
+        assert!(
+            cmd.contains("--editor"),
+            "CommandLine debe contener --editor"
+        );
+        assert!(
+            cmd.contains("d:/mis juegos/project_rat"),
+            "CommandLine debe contener el path del proyecto"
+        );
         let pid: u32 = parts[2].trim().parse().expect("PID debe parsear a u32");
         assert_eq!(pid, 15884);
     }
@@ -451,6 +432,9 @@ mod tests {
         let proj_norm = normalize_cmd_path(r"D:\Mis Juegos\project_rat");
         let parts: Vec<&str> = line.splitn(3, ',').collect();
         let cmd = parts[1].to_lowercase();
-        assert!(cmd.contains(&proj_norm), "cmd {cmd} debe contener {proj_norm}");
+        assert!(
+            cmd.contains(&proj_norm),
+            "cmd {cmd} debe contener {proj_norm}"
+        );
     }
 }
