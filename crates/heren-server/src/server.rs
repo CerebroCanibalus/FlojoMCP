@@ -493,7 +493,7 @@ async fn shader(
 // ============================================================
 
 #[tool(
-    description = "Animaciones (v4): create_player|create|add_track|add_key|state_machine|play|stop|seek|speed|get_animations|get_tracks|get_keyframes|get_state_machine|remove_track|remove_key|update_key|update_props|one_shot|tween|record|from_path|loop_pose|preview|curve|capture_pose|tree_activate|tree_travel|tree_set_param|tree_get_param"
+    description = "Animaciones (v4): create_player|create|add_track|add_key|state_machine|play|stop|seek|speed|get_animations|get_tracks|get_keyframes|get_state_machine|remove_track|remove_key|update_key|update_props|one_shot|tween|record|from_path|loop_pose|preview|curve|capture_pose|tree_activate|tree_travel|tree_set_param|tree_get_param|duplicate|delete|rename|reverse|blend_pose|retarget"
 )]
 #[allow(clippy::too_many_arguments)]
 async fn animation(
@@ -560,6 +560,13 @@ async fn animation(
     min_distance: f64,
     weights: Option<Value>,
     active: bool,
+    new_name: Option<String>,
+    library: String,
+    source_skeleton: Option<String>,
+    target_skeleton: Option<String>,
+    target_pose: Option<Value>,
+    factor: f64,
+    rest: bool,
 ) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
@@ -625,6 +632,13 @@ async fn animation(
         ("min_distance", Some(json!(min_distance))),
         ("weights", weights),
         ("active", Some(json!(active))),
+        ("new_name", new_name.map(Value::String)),
+        ("library", Some(json!(library))),
+        ("source_skeleton", source_skeleton.map(Value::String)),
+        ("target_skeleton", target_skeleton.map(Value::String)),
+        ("target_pose", target_pose),
+        ("factor", Some(json!(factor))),
+        ("rest", Some(json!(rest))),
     ]);
     forward(registry, &proj, &format!("animation/{action}"), a).await
 }
