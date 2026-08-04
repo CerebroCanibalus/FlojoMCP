@@ -704,8 +704,10 @@ pub async fn run() -> Result<(), ServerError> {
     });
 
     // MCP server por stdio (OpenCode). Este bloquea hasta que termine.
-    // Framing: Content-Length (LSP-style) — OpenCode 1.18 lo espera, no NDJSON.
-    flojo_run_stdio_cl(Heren::new()).await
+    // Framing: NDJSON (JSON por línea terminado en \n) — verificado con stdin-spy:
+    // OpenCode 1.18 envía `{"method":"initialize",...}\n`, NO Content-Length.
+    // (`flojo_run_stdio_cl` queda disponible en FlojoMCP para clientes LSP-style.)
+    flojo_run_stdio(Heren::new()).await
 }
 
 #[cfg(test)]

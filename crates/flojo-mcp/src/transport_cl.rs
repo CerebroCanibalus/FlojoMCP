@@ -46,6 +46,7 @@ impl ContentLengthTransport<RoleServer> {
 
 /// Lee el header `Content-Length: N\r\n\r\n` y devuelve el body de N bytes.
 async fn read_content_length_frame<R: AsyncReadExt + Unpin>(read: &mut R) -> Option<Vec<u8>> {
+    tracing::debug!("CL-transport: esperando frame del stdin...");
     // Leer headers hasta \r\n\r\n
     let mut headers: Vec<u8> = Vec::new();
     loop {
@@ -56,30 +57,43 @@ async fn read_content_length_frame<R: AsyncReadExt + Unpin>(read: &mut R) -> Opt
         }
         if headers.len() > 64 * 1024 {
             // header demasiado largo
+            tracing::warn!("CL-transport: header demasiado largo, descartando");
             return None;
         }
     }
 
     // Parsear Content-Length
     let header_str = String::from_utf8_lossy(&headers);
+    tracing::debug!("CL-transport: headers recibidos: {:?}", header_str.trim_end());
     let mut content_length: Option<usize> = None;
     for line in header_str.split("\r\n") {
         if let Some((name, value)) = line.split_once(':') {
             if name.trim().eq_ignore_ascii_case("content-length") {
                 match value.trim().parse::<usize>() {
                     Ok(n) => content_length = Some(n),
-                    Err(_) => return None,
+                    Err(_) => {
+                        tracing::warn!("CL-transport: content-length no parseable: {value:?}");
+                        return None;
+                    }
                 }
             }
         }
     }
-    let content_length = content_length?;
+    let content_length = match content_length {
+        Some(n) => n,
+        None => {
+            tracing::warn!("CL-transport: sin header content-length en: {:?}", header_str);
+            return None;
+        }
+    };
 
     // Leer body
     let mut body = vec![0u8; content_length];
     if content_length > 0 {
         read.read_exact(&mut body).await.ok()?;
     }
+    let preview = String::from_utf8_lossy(&body[..body.len().min(200)]);
+    tracing::debug!("CL-transport: body ({} bytes): {:?}", content_length, preview);
     Some(body)
 }
 

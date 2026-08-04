@@ -24,6 +24,39 @@ pub struct ToolRegistration {
 
 inventory::collect!(ToolRegistration);
 
+/// Normaliza un JSON Schema para que sea aceptado por clientes MCP estrictos
+/// (OpenCode, APIs de modelos). `schemars` genera `true`/`false` booleanos como
+/// schemas para tipos dinámicos (`serde_json::Value`), pero varios clientes los
+/// rechazan con "Invalid JSON Schema" / "Failed to get tools" (opencode#650).
+/// Reemplaza esos booleanos por `{}` (schema equivalente: acepta cualquier valor).
+pub fn normalize_json_schema(value: &mut Value) {
+    match value {
+        Value::Object(obj) => {
+            for (key, v) in obj.iter_mut() {
+                // `additionalProperties: false` es válido y esperado; no tocar.
+                if key == "additionalProperties" {
+                    if v.is_object() || v.is_array() {
+                        normalize_json_schema(v);
+                    }
+                    continue;
+                }
+                if v.is_boolean() {
+                    // true/false en posición de schema -> {} (cualquier valor)
+                    *v = Value::Object(serde_json::Map::new());
+                } else {
+                    normalize_json_schema(v);
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr.iter_mut() {
+                normalize_json_schema(item);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn collect_tools() -> Vec<Box<dyn FlojoTool>> {
     inventory::iter::<ToolRegistration>
         .into_iter()
@@ -35,10 +68,16 @@ pub fn collect_tool_infos() -> Vec<Tool> {
     collect_tools()
         .into_iter()
         .map(|tool| {
+            let mut schema = Value::Object(tool.input_schema());
+            normalize_json_schema(&mut schema);
+            let schema = match schema {
+                Value::Object(o) => o,
+                _ => JsonObject::new(),
+            };
             Tool::new(
                 tool.name(),
                 tool.description().unwrap_or(""),
-                tool.input_schema(),
+                schema,
             )
         })
         .collect()

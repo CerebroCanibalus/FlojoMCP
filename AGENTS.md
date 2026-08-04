@@ -40,8 +40,17 @@ examples/
 | Transporte | Feature | Función | Cómo |
 |------------|---------|---------|------|
 | stdio | default | MCP sobre stdin/stdout (NDJSON) | `flojo_run_stdio(server)` |
+| stdio Content-Length | default | MCP stdio con framing LSP (LSP-style) | `flojo_run_stdio_cl(server)` |
 | HTTP streamable | `http` | MCP sobre HTTP (axum) | `flojo_run_http(factory, addr)` |
 | **WebSocket** | `ws-server` | MCP sobre WS local (plugin=cliente) | `flojo_run_ws(factory, addr)` |
+
+**⚠️ Framing real de OpenCode = NDJSON.** El transporte stdio estándar
+(`flojo_run_stdio`) usa NDJSON (JSON por línea terminado en `\n`), que es lo que
+OpenCode 1.18 envía/espera. **NO uses `flojo_run_stdio_cl` para OpenCode** — el
+transporte Content-Length (`flojo-mcp/src/transport_cl.rs`) solo sirve para
+clientes LSP-style (lenguaje/protocolo LSP) y haría timeout con OpenCode
+(se queda buscando `\r\n\r\n` que nunca llega). Verificado con un stdin-spy:
+OpenCode envía `{"method":"initialize",...}\n` sin header Content-Length.
 
 `ws-server` usa `tokio-tungstenite` + `SinkStreamTransport` de rmcp. El adaptador
 `WsSink`/`WsStream` convierte `JsonRpcMessage` ↔ `Message::Text`. Frames JSON-RPC
@@ -218,3 +227,40 @@ Notas:
 
 - El nombre es irónico: "Flojo" porque escribir MCPs debe ser flojo/fácil, no porque el runtime sea lento. Está sobre Rust.
 - No inventar benchmarks sin datos. Los benchmarks comparativos reales deben correrse contra FastMCP con workload idéntico.
+
+## Bugs conocidos y lecciones aprendidas
+
+### 🚨 schemars genera `true`/`false` booleanos como schema → OpenCode "Failed to get tools"
+
+**Síntoma**: El server responde `initialize` + `tools/list` correctamente (las tools se listan),
+pero OpenCode marca el MCP como `failed` con error **"Failed to get tools"**
+(opencode issue #650 "Invalid JSON Schema"). No es un timeout (el server responde en ms).
+
+**Causa raíz**: `schemars` genera el valor booleano `true` como schema para campos de tipo
+dinámico `serde_json::Value` (p.ej. `"plan": true`, `"value": true`, `"properties": true`).
+Aunque `true`/`false` son schemas válidos en JSON Schema draft-07, OpenCode (y varias APIs
+de modelos) los rechazan.
+
+**Fix**: `flojo_mcp::tool::normalize_json_schema(&mut Value)` recorre el schema recursivamente
+y reemplaza cualquier booleano en posición de schema por `{}` (schema equivalente, acepta
+cualquier valor). Se aplica en `collect_tool_infos()` (un solo punto), así TODAS las tools
+se normalizan. Respeto: no toca `additionalProperties: false` (es válido y esperado).
+
+**Regla**: cualquier schema que exponga FlojoMCP a un cliente debe pasar por
+`normalize_json_schema`. Nunca devolver booleanos como schemas de tool.
+
+**Diagnóstico usado**: stdin-spy (dumpea bytes crudos del stdin del cliente MCP) + boot-marker
+(escribe a archivo al arrancar para confirmar que el cliente ejecuta el binario). Ambos en
+`<proyecto>/.temp/`. Sirven para aislar si el problema es framing, handshake o schema.
+
+### ⚠️ OpenCode usa NDJSON, NO Content-Length
+
+El transporte stdio de rmcp usa NDJSON. OpenCode 1.18 envía `{"method":"initialize",...}\n`
+(JSON + newline), sin header `Content-Length`. Un transporte Content-Length se quedaría
+bloqueado buscando `\r\n\r\n` que nunca llega → timeout. Ver §Transportes.
+
+### ⚠️ Un MCP server no debe escribir a stderr (deadlock del pipe)
+
+Si el server escribe logs de tracing a stderr y el cliente no drena el pipe, se llena
+(64KB en Windows) y el server se bloquea → timeout. Un MCP server debe loguear a archivo
+(env var) o callar; stderr solo para errores críticos y escasos.
