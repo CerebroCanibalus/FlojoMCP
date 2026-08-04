@@ -26,3 +26,7 @@ thiserror = { workspace = true }
 [[bin]]
 name = "heren-server"
 path = "src/main.rs"
+
+[dev-dependencies]
+tokio-tungstenite = "0.26"
+futures = "0.3"

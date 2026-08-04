@@ -5,6 +5,7 @@
 
 use flojo_mcp::prelude::*;
 use serde_json::Value;
+use tracing::info;
 
 use crate::editor::normalize_project_path;
 use crate::registry::EditorRegistry;
@@ -165,13 +166,19 @@ fn unwrap_result(raw: &Value) -> Value {
 pub async fn run() -> Result<(), ServerError> {
     EditorRegistry::init_global();
 
-    // TODO(Fase 4): WS plugin server escuchando en 127.0.0.1:PUERTO (port de
-    // ws_server.py). Hasta que exista, las tools scene/node fallarán con
-    // "no editor connected" — el plugin conectará al server Rust cuando
-    // apuntemos su ws_client.gd a este proceso.
-    //
-    // Fase 4.1: spawn ws listener que registra plugins vía godot_ready.
+    // WS plugin server: el EditorPlugin Godot conecta aquí (patrón gopeak).
+    // El plugin manda notifications/godot_ready con su project_path → se
+    // registra en el registry → las tools scene/node reenvían por WS.
+    let ws_addr = std::env::var("HEREN_WS_ADDR").unwrap_or_else(|_| "127.0.0.1:9099".into());
+    let ws_addr_clone = ws_addr.clone();
+    tokio::spawn(async move {
+        if let Err(e) = crate::ws_plugin_server::run_ws_plugin_server(&ws_addr_clone).await {
+            eprintln!("[heren-server] WS plugin server error: {e}");
+        }
+    });
+    info!(ws_addr = %ws_addr, "WS plugin server spawned");
 
+    // MCP server por stdio (OpenCode). Este bloquea hasta que termine.
     flojo_run_stdio(Heren::new()).await
 }
 

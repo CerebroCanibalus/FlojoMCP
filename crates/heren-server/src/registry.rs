@@ -70,6 +70,15 @@ impl EditorRegistry {
         tx: mpsc::UnboundedSender<EditorChannel>,
     ) -> String {
         let key = normalize_project_path(&ready.project_path);
+        self.register_ctrl(key, tx).await
+    }
+
+    /// Registra un editor por clave canónica ya normalizada.
+    pub async fn register_ctrl(
+        &self,
+        key: String,
+        tx: mpsc::UnboundedSender<EditorChannel>,
+    ) -> String {
         let mut state = self.state.lock().await;
         state.editors.insert(
             key.clone(),

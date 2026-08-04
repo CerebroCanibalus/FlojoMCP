@@ -18,6 +18,7 @@
 pub mod editor;
 pub mod registry;
 pub mod server;
+pub mod ws_plugin_server;
 
 pub use registry::EditorRegistry;
 pub use server::Heren;
