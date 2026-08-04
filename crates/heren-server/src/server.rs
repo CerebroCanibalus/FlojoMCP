@@ -73,10 +73,12 @@ fn unwrap_result(raw: &Value) -> Value {
 // SESSION
 // ============================================================
 
-#[tool(description = "Gestion de sesiones v4: list|info|health (open/close via launcher externo)")]
+#[tool(description = "Gestion de sesiones v4: open|close|list|info|health")]
 async fn session(
     action: String,
     project_path: Option<String>,
+    godot_path: Option<String>,
+    close_editor: bool,
 ) -> Result<Value, ToolError> {
     let registry = EditorRegistry::global();
     match action.as_str() {
@@ -101,18 +103,53 @@ async fn session(
                 "connected": connected,
             }))
         }
-        "open" => Err(ToolError::invalid_params(
-            "session/open launch: the Rust server accepts the plugin WS connection \
-             (patron gopeak). Launch Godot with the plugin and it connects \
-             automatically — or use the Python godot_launcher for auto-launch.",
-        )),
-        "close" => Err(ToolError::invalid_params(
-            "session/close in Rust: pending (taskkill optional). For now close the editor window.",
-        )),
+        "open" => {
+            // Auto-launch del editor (port de godot_launcher.py).
+            let proj = resolve_project(project_path.as_deref())?;
+            let port = ws_port();
+            let (launched, msg) = crate::launcher::launch_editor(&proj, port, godot_path.as_deref());
+            Ok(json!({
+                "ok": true,
+                "project_path": proj,
+                "daemon_active": true,
+                "launched": launched,
+                "message": msg,
+                "note": "editor abierto/reutilizado — el plugin conecta al WS server automáticamente",
+            }))
+        }
+        "close" => {
+            let proj = resolve_project(project_path.as_deref())?;
+            if close_editor {
+                let killed = crate::launcher::close_editor(&proj);
+                Ok(json!({
+                    "ok": true,
+                    "project_path": proj,
+                    "closed_editor": killed,
+                }))
+            } else {
+                // Sin matar el editor: el plugin queda reconectando, listo para
+                // la próxima sesión (decisión del General).
+                Ok(json!({
+                    "ok": true,
+                    "project_path": proj,
+                    "closed_editor": false,
+                    "message": "editor dejado vivo (reconecta solo)",
+                }))
+            }
+        }
         other => Err(ToolError::invalid_params(format!(
             "unknown session action: {other}"
         ))),
     }
+}
+
+/// Lee el puerto WS del env (default 9099).
+fn ws_port() -> u16 {
+    std::env::var("HEREN_WS_ADDR")
+        .ok()
+        .and_then(|a| a.rsplit(':').next().map(|s| s.to_string()))
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(9099)
 }
 
 // ============================================================

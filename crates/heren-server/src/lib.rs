@@ -16,6 +16,7 @@
 //! ```
 
 pub mod editor;
+pub mod launcher;
 pub mod registry;
 pub mod server;
 pub mod ws_plugin_server;
