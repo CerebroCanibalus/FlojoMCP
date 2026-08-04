@@ -246,7 +246,9 @@ async fn scene(
 // NODE
 // ============================================================
 
-#[tool(description = "Nodos (v4): add|remove|set_prop|get_prop|get_info|move|rename|...")]
+#[tool(
+    description = "Nodos (v4): add|instantiate|remove|set_prop|get_prop|get_info|move|rename|duplicate|... instantiate = escena .tscn como hijo (PackedScene.instantiate)"
+)]
 #[allow(clippy::too_many_arguments)] // MCP tool: 1 arg por campo del schema
 async fn node(
     action: String,
@@ -255,6 +257,7 @@ async fn node(
     node_path: Option<String>,
     node_type: Option<String>,
     node_name: Option<String>,
+    instance_path: Option<String>,
     properties: Option<Value>,
     property_name: Option<String>,
     value: Option<Value>,
@@ -272,6 +275,7 @@ async fn node(
             ("node_path", node_path.map(Value::String)),
             ("node_type", node_type.map(Value::String)),
             ("node_name", node_name.map(Value::String)),
+            ("instance_path", instance_path.map(Value::String)),
             ("properties", properties),
             ("property_name", property_name.map(Value::String)),
             ("value", value),
