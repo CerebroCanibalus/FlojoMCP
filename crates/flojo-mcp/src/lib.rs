@@ -12,6 +12,7 @@ pub mod server_prompt;
 pub mod server_resource;
 pub mod tester;
 pub mod tool;
+pub mod transport_cl;
 pub mod validation;
 
 #[cfg(feature = "ws-server")]
@@ -44,6 +45,7 @@ pub mod prelude {
     pub use crate::prompt::{assistant_message, user_message};
     pub use crate::resource::text_resource;
     pub use crate::runtime::flojo_run_stdio;
+    pub use crate::runtime::flojo_run_stdio_cl;
     #[cfg(feature = "http")]
     pub use crate::runtime::{
         flojo_run_http, flojo_run_http_with_options, flojo_run_http_with_shutdown,
@@ -71,6 +73,7 @@ pub use pagination::{
 pub use prompt::{assistant_message, user_message};
 pub use resource::text_resource;
 pub use runtime::flojo_run_stdio;
+pub use runtime::flojo_run_stdio_cl;
 #[cfg(feature = "http")]
 pub use runtime::{flojo_run_http, flojo_run_http_with_shutdown};
 pub use server::FlojoServer;

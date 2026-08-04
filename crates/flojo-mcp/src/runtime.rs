@@ -23,6 +23,28 @@ pub async fn flojo_run_stdio<S: FlojoServer>(server: S) -> Result<(), ServerErro
     .await
 }
 
+/// Server MCP stdio con framing **Content-Length** (LSP-style).
+///
+/// OpenCode 1.18 y varios clientes MCP esperan `Content-Length: N\r\n\r\n{json}`,
+/// no NDJSON. Usar este runtime en vez de [`flojo_run_stdio`] para esos clientes.
+pub async fn flojo_run_stdio_cl<S: FlojoServer>(server: S) -> Result<(), ServerError> {
+    let span = tracing::info_span!("flojo.runtime.stdio_cl", server.name = S::name());
+    async {
+        tracing::info!(
+            server.name = S::name(),
+            "starting stdio server with Content-Length framing"
+        );
+        let service = server
+            .serve(crate::transport_cl::stdio_cl())
+            .await
+            .map_err(|e| ServerError::Initialize(Box::new(e)))?;
+        service.waiting().await?;
+        Ok(())
+    }
+    .instrument(span)
+    .await
+}
+
 #[cfg(feature = "http")]
 pub async fn flojo_run_http<S>(
     server_factory: impl Fn() -> S + Send + Sync + 'static,

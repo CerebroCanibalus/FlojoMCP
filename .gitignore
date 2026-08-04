@@ -33,3 +33,7 @@ __pycache__/
 tmp/
 
 .temp/
+
+# scripts locales de test/build con VsDevCmd
+flojo-test-cl.bat
+flojo-build-release.bat
