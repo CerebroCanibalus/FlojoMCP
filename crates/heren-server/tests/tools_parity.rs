@@ -56,10 +56,18 @@ async fn all_bridge_tools_exposed() {
 async fn all_tools_have_valid_schemas() {
     let tester = FlojoTester::with_context(Heren::new(), Context::default());
     let tools = tester.list_tools().await.expect("list_tools");
-    assert!(tools.len() >= EXPECTED_TOOLS.len(), "deben haber al menos {} tools", EXPECTED_TOOLS.len());
+    assert!(
+        tools.len() >= EXPECTED_TOOLS.len(),
+        "deben haber al menos {} tools",
+        EXPECTED_TOOLS.len()
+    );
     // Salud: cada tool con schema JSON válido.
     for tool in &tools {
         let schema = serde_json::to_value(&tool.input_schema).unwrap();
-        assert!(schema.is_object(), "tool '{}' schema no es objeto", tool.name);
+        assert!(
+            schema.is_object(),
+            "tool '{}' schema no es objeto",
+            tool.name
+        );
     }
 }

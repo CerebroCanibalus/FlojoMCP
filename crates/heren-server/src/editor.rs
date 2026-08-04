@@ -58,6 +58,9 @@ mod tests {
     fn normalize_paths() {
         assert_eq!(normalize_project_path(r"D:\proj"), "D:/proj");
         assert_eq!(normalize_project_path("D:/proj/"), "D:/proj");
-        assert_eq!(normalize_project_path("D:/proj/"), normalize_project_path(r"D:\proj"));
+        assert_eq!(
+            normalize_project_path("D:/proj/"),
+            normalize_project_path(r"D:\proj")
+        );
     }
 }

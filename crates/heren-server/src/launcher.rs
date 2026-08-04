@@ -76,18 +76,23 @@ pub fn find_godot_executable() -> Option<String> {
     None
 }
 
-/// Copia addons/heren/ al proyecto si falta. Devuelve (instalado, msg).
+/// Copia addons/heren/ al proyecto si falta o está incompleto.
+/// Devuelve (instalado, msg). Verifica TODOS los archivos fuente (no solo
+/// plugin.cfg) para detectar instalaciones parciales y re-copiarlas.
 pub fn ensure_plugin_installed(project_path: &str) -> (bool, String) {
     let src = plugin_source();
     if !src.join("plugin.cfg").exists() {
         return (false, "plugin source not found".into());
     }
     let dst = Path::new(project_path).join("addons").join("heren");
-    if dst.join("plugin.cfg").exists() {
+    if dst.join("plugin.cfg").exists() && source_files_match(&src, &dst) {
         return (false, "already installed".into());
     }
     if let Some(parent) = dst.parent() {
         let _ = std::fs::create_dir_all(parent);
+    }
+    if dst.exists() {
+        let _ = std::fs::remove_dir_all(&dst);
     }
     match copy_dir_recursive(&src, &dst) {
         Ok(()) => (true, format!("installed from {}", src.display())),
@@ -95,7 +100,35 @@ pub fn ensure_plugin_installed(project_path: &str) -> (bool, String) {
     }
 }
 
-/// Añade [editor_plugins] enabled=... a project.godot.
+/// ¿Todos los archivos .gd de `src` existen en `dst`? (instalación completa)
+fn source_files_match(src: &Path, dst: &Path) -> bool {
+    fn collect(root: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(root) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    out.extend(collect(&p));
+                } else {
+                    out.push(p);
+                }
+            }
+        }
+        out
+    }
+    for f in collect(src) {
+        let rel = f.strip_prefix(src).unwrap_or(&f);
+        if !dst.join(rel).exists() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Añade [editor_plugins] enabled=PackedStringArray(...) a project.godot.
+/// NORMALIZA el formato: si existe una línea vieja `enabled_plugins=["..."]`
+/// (formato Godot 3 / manual), la reemplaza por el formato Godot 4 correcto.
+/// Sin normalización, Godot ignora el plugin en silencio.
 pub fn enable_plugin_in_project(project_path: &str) -> bool {
     let pg = Path::new(project_path).join("project.godot");
     if !pg.exists() {
@@ -106,15 +139,40 @@ pub fn enable_plugin_in_project(project_path: &str) -> bool {
         Err(_) => return false,
     };
     let plugin_line = "enabled=PackedStringArray(\"res://addons/heren/plugin.cfg\")";
-    if text.contains("addons/heren/plugin.cfg") {
+
+    // 1. Si ya está con el formato correcto → no tocar.
+    if text.contains(plugin_line) {
         return false;
     }
-    let new_text = if text.contains("[editor_plugins]") {
-        // Añadir a la sección existente (tras el header).
-        text.replace("[editor_plugins]", &format!("[editor_plugins]\n{plugin_line}"))
+
+    // 2. Si hay una línea vieja con "addons/heren/plugin.cfg" pero formato
+    //    incorrecto (enabled_plugins=[...]) → reemplazarla.
+    let mut new_text = text.clone();
+    if new_text.contains("addons/heren/plugin.cfg") {
+        let old_lines: Vec<String> = new_text
+            .lines()
+            .filter(|l| l.contains("addons/heren/plugin.cfg") && !l.contains(plugin_line))
+            .map(|l| l.to_string())
+            .collect();
+        for old in old_lines {
+            new_text = new_text.replace(&old, plugin_line);
+        }
     } else {
-        format!("{}\n\n[editor_plugins]\n{}\n", text.trim_end(), plugin_line)
-    };
+        // 3. No existe ninguna referencia → añadir la sección.
+        new_text = if new_text.contains("[editor_plugins]") {
+            // Añadir a la sección existente (tras el header).
+            new_text.replace(
+                "[editor_plugins]",
+                &format!("[editor_plugins]\n{plugin_line}"),
+            )
+        } else {
+            format!(
+                "{}\n\n[editor_plugins]\n{}\n",
+                new_text.trim_end(),
+                plugin_line
+            )
+        };
+    }
     std::fs::write(&pg, new_text).is_ok()
 }
 
@@ -155,7 +213,9 @@ pub fn godot_processes_for(project_path: &str) -> Vec<u32> {
     }
     #[cfg(not(windows))]
     {
-        let out = Command::new("pgrep").args(["-f", &format!("--editor.*{proj_norm}")]).output();
+        let out = Command::new("pgrep")
+            .args(["-f", &format!("--editor.*{proj_norm}")])
+            .output();
         if let Ok(out) = out {
             for line in String::from_utf8_lossy(&out.stdout).lines() {
                 if let Ok(pid) = line.trim().parse::<u32>() {
@@ -218,7 +278,9 @@ pub fn close_editor(project_path: &str) -> bool {
     for pid in pids {
         #[cfg(windows)]
         {
-            let _ = Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output();
+            let _ = Command::new("taskkill")
+                .args(["/F", "/PID", &pid.to_string()])
+                .output();
         }
         #[cfg(not(windows))]
         {
@@ -226,6 +288,53 @@ pub fn close_editor(project_path: &str) -> bool {
         }
     }
     true
+}
+
+/// Mata OTROS procesos heren-server.exe (single-instance del WS server).
+///
+/// OpenCode lanza un heren-server por sesión/chat; si el anterior no se mató,
+/// el puerto WS (9099) queda tomado por un proceso huérfano cuyo runtime MCP
+/// ya murió. El editor conecta a ESE proceso (handshake nunca completa) y las
+/// tools de la sesión nueva ven "no editor connected". Al arrancar matamos los
+/// viejos (nunca el actual: se filtra por PID).
+#[cfg(windows)]
+pub fn kill_previous_servers() {
+    let self_pid = std::process::id();
+    let out = Command::new("tasklist")
+        .args(["/FI", "IMAGENAME eq heren-server.exe", "/FO", "CSV", "/NH"])
+        .output();
+    if let Ok(out) = out {
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            // CSV: "heren-server.exe","PID","Session","Session#","MemUsage"
+            let parts: Vec<&str> = line.split(',').collect();
+            if parts.len() < 2 {
+                continue;
+            }
+            let pid_str = parts[1].trim_matches('"');
+            if let Ok(pid) = pid_str.parse::<u32>() {
+                if pid != self_pid {
+                    let _ = Command::new("taskkill")
+                        .args(["/F", "/PID", &pid.to_string()])
+                        .output();
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn kill_previous_servers() {
+    let self_pid = std::process::id();
+    let out = Command::new("pgrep").args(["-f", "heren-server"]).output();
+    if let Ok(out) = out {
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            if let Ok(pid) = line.trim().parse::<u32>() {
+                if pid != self_pid {
+                    let _ = Command::new("kill").arg("-9").arg(pid.to_string()).output();
+                }
+            }
+        }
+    }
 }
 
 /// Ruta del archivo de sesión (.heren/session.json).
@@ -238,7 +347,9 @@ pub fn read_last_project(project_path: &str) -> Option<String> {
     let f = session_file(project_path);
     let text = std::fs::read_to_string(f).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    v.get("last_project").and_then(|p| p.as_str()).map(|s| s.to_string())
+    v.get("last_project")
+        .and_then(|p| p.as_str())
+        .map(|s| s.to_string())
 }
 
 /// Escribe last_project (1 clave, ADR-004).
@@ -281,6 +392,9 @@ mod tests {
     fn normalize_cmd_path_slashes_trailing() {
         assert_eq!(normalize_cmd_path(r"D:\proj\"), "d:/proj");
         assert_eq!(normalize_cmd_path("D:/proj"), "d:/proj");
-        assert_eq!(normalize_cmd_path(r"D:\proj"), normalize_cmd_path("D:/proj/"));
+        assert_eq!(
+            normalize_cmd_path(r"D:\proj"),
+            normalize_cmd_path("D:/proj/")
+        );
     }
 }

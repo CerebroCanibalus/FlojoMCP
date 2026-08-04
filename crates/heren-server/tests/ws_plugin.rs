@@ -1,4 +1,4 @@
-﻿// Test de integración: WS plugin server.
+// Test de integración: WS plugin server.
 // Simula el EditorPlugin Godot conectando al server Rust y verifica:
 // 1. godot_ready registra el editor en el registry global.
 // 2. tools/call se reenvía al plugin y la respuesta se correlaciona.
@@ -73,7 +73,10 @@ async fn ws_plugin_server_registers_and_forwards() {
             ))
             .await
             .unwrap();
-            let result = call_handle.await.expect("call_tool task").expect("registry call_tool");
+            let result = call_handle
+                .await
+                .expect("call_tool task")
+                .expect("registry call_tool");
             // call_tool devuelve la respuesta JSON-RPC cruda del plugin.
             // content[0].text es el JSON del resultado.
             let text = result["content"][0]["text"].as_str().unwrap();

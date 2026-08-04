@@ -4,7 +4,7 @@
 //! EditorRegistry (el bridge Python es el benchmark de comportamiento).
 
 use flojo_mcp::prelude::*;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::editor::normalize_project_path;
 use crate::registry::EditorRegistry;
@@ -78,9 +78,10 @@ async fn session(
     action: String,
     project_path: Option<String>,
     godot_path: Option<String>,
-    close_editor: bool,
+    close_editor: Option<bool>,
 ) -> Result<Value, ToolError> {
     let registry = EditorRegistry::global();
+    let kill_editor = close_editor.unwrap_or(false);
     match action.as_str() {
         "list" => Ok(json!({
             "ok": true,
@@ -107,7 +108,8 @@ async fn session(
             // Auto-launch del editor (port de godot_launcher.py).
             let proj = resolve_project(project_path.as_deref())?;
             let port = ws_port();
-            let (launched, msg) = crate::launcher::launch_editor(&proj, port, godot_path.as_deref());
+            let (launched, msg) =
+                crate::launcher::launch_editor(&proj, port, godot_path.as_deref());
             Ok(json!({
                 "ok": true,
                 "project_path": proj,
@@ -119,7 +121,7 @@ async fn session(
         }
         "close" => {
             let proj = resolve_project(project_path.as_deref())?;
-            if close_editor {
+            if kill_editor {
                 let killed = crate::launcher::close_editor(&proj);
                 Ok(json!({
                     "ok": true,
@@ -217,7 +219,9 @@ async fn node(
 // RESOURCE
 // ============================================================
 
-#[tool(description = "Recursos .tres y scripts .gd (v4): create|read|update|delete|list|create_script|read_script|edit_script")]
+#[tool(
+    description = "Recursos .tres y scripts .gd (v4): create|read|update|delete|list|create_script|read_script|edit_script"
+)]
 #[allow(clippy::too_many_arguments)]
 async fn resource_tool(
     action: String,
@@ -254,7 +258,9 @@ async fn resource_tool(
 // PROJECT
 // ============================================================
 
-#[tool(description = "Config proyecto (v4): setting|autoload|remove_autoload|input_map|shader_global")]
+#[tool(
+    description = "Config proyecto (v4): create|setting|autoload|remove_autoload|input_map|shader_global"
+)]
 #[allow(clippy::too_many_arguments)]
 async fn project_tool(
     action: String,
@@ -268,6 +274,12 @@ async fn project_tool(
     action_name: Option<String>,
     event: Option<Value>,
 ) -> Result<Value, ToolError> {
+    // `create` NO requiere editor conectado: escribe project.godot en disco
+    // directamente (migración v3: project("create") hacía lo mismo sin daemon).
+    if action == "create" {
+        return create_project(project_path.as_deref(), r#type.as_deref());
+    }
+
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
     let a = args(&[
@@ -281,6 +293,61 @@ async fn project_tool(
         ("event", event),
     ]);
     forward(registry, &proj, &format!("project/{action}"), a).await
+}
+
+/// Crea un proyecto Godot mínimo en `project_path` (sin editor).
+/// Paridad con `project("create", ...)` del bridge Python v3.
+fn create_project(project_path: Option<&str>, renderer: Option<&str>) -> Result<Value, ToolError> {
+    let proj = match project_path {
+        Some(p) if !p.trim().is_empty() => normalize_project_path(p),
+        _ => {
+            return Err(ToolError::invalid_params(
+                "project_path required — dónde crear el proyecto",
+            ));
+        }
+    };
+    let dir = std::path::Path::new(&proj);
+    let pg = dir.join("project.godot");
+    if pg.exists() {
+        return Ok(json!({
+            "ok": true,
+            "project_path": proj,
+            "daemon_setup": "skipped",
+            "message": "project.godot ya existe — plugin instalado por session/open",
+        }));
+    }
+    let _ = std::fs::create_dir_all(dir);
+    let renderer = renderer.unwrap_or("forward_plus");
+    let body = format!(
+        "; Engine configuration file.\n\
+         ; Godot version: 4.7.1\n\
+         ; Format: 2\n\
+         \n\
+         [application]\n\
+         config/name=\"Heren Project\"\n\
+         config/features=PackedStringArray(\"4.7\")\n\
+         run/main_scene=\"res://main.tscn\"\n\
+         \n\
+         [display]\n\
+         window/size/viewport_width=1280\n\
+         window/size/viewport_height=720\n\
+         window/stretch/mode=\"2d\"\n\
+         window/stretch/aspect=\"ignore\"\n\
+         \n\
+         [rendering]\n\
+         renderer/rendering_method=\"{renderer}\"\n"
+    );
+    match std::fs::write(&pg, body) {
+        Ok(()) => Ok(json!({
+            "ok": true,
+            "project_path": proj,
+            "daemon_setup": "success",
+            "message": "proyecto creado — abre sesión con session/open para instalar el plugin",
+        })),
+        Err(e) => Err(ToolError::internal(format!(
+            "create project.godot failed: {e}"
+        ))),
+    }
 }
 
 // ============================================================
@@ -369,7 +436,9 @@ async fn animation_tool(
 // SKELETON
 // ============================================================
 
-#[tool(description = "Esqueletos 2D/3D (v4): skeleton_create|skeleton_add_bone|skeleton_set_rest|skeleton_skin|skeleton_attachment")]
+#[tool(
+    description = "Esqueletos 2D/3D (v4): skeleton_create|skeleton_add_bone|skeleton_set_rest|skeleton_skin|skeleton_attachment"
+)]
 #[allow(clippy::too_many_arguments)]
 async fn skeleton_tool(
     action: String,
@@ -449,7 +518,9 @@ async fn tilemap_tool(
 // DEBUG
 // ============================================================
 
-#[tool(description = "Depuración (v4, editor real): run_scene|stop_scene|is_playing|get_editor_errors")]
+#[tool(
+    description = "Depuración (v4, editor real): run_scene|stop_scene|is_playing|get_editor_errors"
+)]
 async fn debug_tool(
     action: String,
     project_path: Option<String>,
@@ -532,12 +603,10 @@ async fn orchestrate(
     // plan puede venir inline (Value) o por archivo (plan_file) — la ruta
     // plan_file evita el JSON gigante en el tool-call (dicts anidados).
     let plan_value = if let Some(pf) = plan_file {
-        let content = std::fs::read_to_string(&pf).map_err(|e| {
-            ToolError::invalid_params(format!("plan_file not readable: {e}"))
-        })?;
-        serde_json::from_str::<Value>(&content).map_err(|e| {
-            ToolError::invalid_params(format!("plan_file invalid JSON: {e}"))
-        })?
+        let content = std::fs::read_to_string(&pf)
+            .map_err(|e| ToolError::invalid_params(format!("plan_file not readable: {e}")))?;
+        serde_json::from_str::<Value>(&content)
+            .map_err(|e| ToolError::invalid_params(format!("plan_file invalid JSON: {e}")))?
     } else {
         plan.unwrap_or(Value::Null)
     };
@@ -556,9 +625,10 @@ async fn orchestrate(
 
     let mut results = serde_json::Map::new();
     for (i, op) in ops.iter().enumerate() {
-        let tool_name = op.get("tool").and_then(|t| t.as_str()).ok_or_else(|| {
-            ToolError::invalid_params(format!("op[{i}] missing 'tool'"))
-        })?;
+        let tool_name = op
+            .get("tool")
+            .and_then(|t| t.as_str())
+            .ok_or_else(|| ToolError::invalid_params(format!("op[{i}] missing 'tool'")))?;
         let op_args = op.get("args").cloned().unwrap_or(Value::Null);
         let raw = registry
             .call_tool(tool_name, op_args, &proj)
@@ -585,10 +655,7 @@ async fn orchestrate(
 // ============================================================
 
 #[tool(description = "NIVEL 0: mapa textual de coordenadas de la escena (barato)")]
-async fn scene_coords(
-    project_path: Option<String>,
-    max_depth: i64,
-) -> Result<Value, ToolError> {
+async fn scene_coords(project_path: Option<String>, max_depth: i64) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
     let a = args(&[("max_depth", Some(json!(max_depth)))]);
@@ -613,7 +680,9 @@ async fn visual_ascii_scene(
     forward(registry, &proj, "visual/scene_ascii", a).await
 }
 
-#[tool(description = "NIVEL 2/3: captura el viewport REAL del editor (2d|3d) — image_content directo")]
+#[tool(
+    description = "NIVEL 2/3: captura el viewport REAL del editor (2d|3d) — image_content directo"
+)]
 async fn visual_capture(
     project_path: Option<String>,
     viewport: String,
@@ -659,10 +728,7 @@ async fn vision_budget(
 }
 
 #[tool(description = "Cache de visión: consultar entradas o limpiarla (clear=true)")]
-async fn vision_cache(
-    project_path: Option<String>,
-    clear: bool,
-) -> Result<Value, ToolError> {
+async fn vision_cache(project_path: Option<String>, clear: bool) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
     let a = args(&[("clear", Some(json!(clear)))]);
@@ -694,12 +760,25 @@ async fn health(project_path: Option<String>) -> Result<Value, ToolError> {
 pub async fn run() -> Result<(), ServerError> {
     EditorRegistry::init_global();
 
-    // WS plugin server: el EditorPlugin Godot conecta aquí (patrón gopeak).
+    // Single-instance del WS server: si hay OTRO heren-server con el puerto
+    // 9099 (p.ej. de una sesión OpenCode anterior que no se mató), matarlo
+    // ANTES de bindear. Sin esto: el editor conecta al proceso VIEJO (cuyo
+    // runtime MCP murió → handshake WS "not finished"), y las tools de esta
+    // sesión van al proceso NUEVO sin editores → "no editor connected".
     let ws_addr = std::env::var("HEREN_WS_ADDR").unwrap_or_else(|_| "127.0.0.1:9099".into());
+    crate::launcher::kill_previous_servers();
+
+    // WS plugin server: el EditorPlugin Godot conecta aquí (patrón gopeak).
+    // Si el bind falla (puerto tomado), NO continuar en silencio: las tools
+    // funcionarían sin WS server y el error sería confuso. Falla limpio.
     let ws_addr_clone = ws_addr.clone();
     tokio::spawn(async move {
         if let Err(e) = crate::ws_plugin_server::run_ws_plugin_server(&ws_addr_clone).await {
             eprintln!("[heren-server] WS plugin server error: {e}");
+            eprintln!(
+                "[heren-server] CRÍTICO: WS server no disponible en {ws_addr_clone} — \
+                 mata cualquier heren-server.exe viejo y reinicia OpenCode"
+            );
         }
     });
 

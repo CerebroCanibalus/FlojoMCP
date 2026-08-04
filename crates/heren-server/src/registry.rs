@@ -9,11 +9,11 @@ use std::sync::Arc;
 
 use futures::channel::mpsc;
 use futures::lock::Mutex;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use tracing::{debug, info};
 
-use crate::editor::{normalize_project_path, GodotReady, JsonRpcResponse, ToolCallParams};
+use crate::editor::{GodotReady, JsonRpcResponse, ToolCallParams, normalize_project_path};
 
 /// Canal de salida hacia un editor conectado (sender WS).
 #[derive(Debug)]
@@ -60,7 +60,9 @@ impl EditorRegistry {
     /// Acceso al registry global (panics si no inicializado — solo se usa
     /// desde run(), que llama init_global primero).
     pub fn global() -> &'static EditorRegistry {
-        GLOBAL.get().expect("EditorRegistry::init_global() must be called in run()")
+        GLOBAL
+            .get()
+            .expect("EditorRegistry::init_global() must be called in run()")
     }
 
     /// Registra un editor conectado (notificación godot_ready).
@@ -151,13 +153,10 @@ impl EditorRegistry {
         tx.unbounded_send(EditorChannel::Send(msg))
             .map_err(|e| format!("ws send failed: {e}"))?;
 
-        let resp = tokio::time::timeout(
-            tokio::time::Duration::from_secs(35),
-            resp_rx,
-        )
-        .await
-        .map_err(|_| format!("tool timeout: {tool_name}"))?
-        .map_err(|_| format!("tool cancelled: {tool_name}"))?;
+        let resp = tokio::time::timeout(tokio::time::Duration::from_secs(35), resp_rx)
+            .await
+            .map_err(|_| format!("tool timeout: {tool_name}"))?
+            .map_err(|_| format!("tool cancelled: {tool_name}"))?;
 
         let mut state = self.state.lock().await;
         state.pending.remove(&req_id);
@@ -199,7 +198,10 @@ impl EditorRegistry {
 /// Genera un id de request único.
 fn make_req_id() -> String {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    format!("h{}", COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    format!(
+        "h{}",
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
 }
 
 /// Normaliza el id de una respuesta: exacto, string, y float-normalizado.

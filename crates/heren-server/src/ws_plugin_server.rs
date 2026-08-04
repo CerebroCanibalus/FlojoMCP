@@ -16,11 +16,11 @@ use std::net::SocketAddr;
 use futures::{SinkExt, StreamExt};
 use serde_json::Value;
 use tokio::net::{TcpListener, TcpStream};
-use tokio_tungstenite::tungstenite::protocol::Message;
 use tokio_tungstenite::accept_async;
+use tokio_tungstenite::tungstenite::protocol::Message;
 use tracing::{debug, info, warn};
 
-use crate::editor::{normalize_project_path, JsonRpcResponse};
+use crate::editor::{JsonRpcResponse, normalize_project_path};
 use crate::registry::{EditorChannel, EditorRegistry};
 
 /// Inicia el listener WS en `addr`, registrando editores en el registry global.
@@ -47,10 +47,7 @@ pub async fn run_ws_plugin_server(addr: &str) -> Result<(), String> {
 }
 
 /// Maneja una conexión de editor: registra, heartbeat, enruta respuestas.
-async fn handle_connection(
-    stream: TcpStream,
-    peer: SocketAddr,
-) -> Result<(), String> {
+async fn handle_connection(stream: TcpStream, peer: SocketAddr) -> Result<(), String> {
     let registry = EditorRegistry::global();
     let ws = accept_async(stream)
         .await
