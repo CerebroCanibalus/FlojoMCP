@@ -138,19 +138,52 @@ async fn session(
         })),
         "health" => {
             let editors = registry.connected_projects().await;
+            let source = crate::launcher::source_plugin_version();
+            // ¿Algún editor conectado corre una versión antigua del plugin?
+            let mut stale: Vec<Value> = Vec::new();
+            for proj in &editors {
+                let live = registry.editor_plugin_version(proj).await;
+                if let Some(live) = &live {
+                    if let Some(src) = &source {
+                        if live != src {
+                            stale.push(json!({
+                                "project_path": proj,
+                                "plugin_version_editor": live,
+                                "plugin_version_source": src,
+                                "remedy": "session/reopen para recargar el plugin con el codigo nuevo",
+                            }));
+                        }
+                    }
+                }
+            }
             Ok(json!({
                 "ok": true,
                 "connected_projects": editors,
                 "count": editors.len(),
+                "plugin_source_version": source,
+                "stale_editors": stale,
             }))
         }
         "info" => {
             let proj = resolve_project(project_path.as_deref())?;
             let connected = registry.has_editor(&proj).await;
+            let source = crate::launcher::source_plugin_version();
+            let live = registry.editor_plugin_version(&proj).await;
+            let installed = crate::launcher::read_plugin_version(&proj);
+            let stale = matches!((&live, &source), (Some(l), Some(s)) if l != s);
             Ok(json!({
                 "ok": true,
                 "project_path": proj,
                 "connected": connected,
+                "plugin_version_source": source,
+                "plugin_version_installed": installed,
+                "plugin_version_editor": live,
+                "plugin_stale": stale,
+                "plugin_stale_remedy": if stale {
+                    "El editor corre una version ANTIGUA del plugin. Ejecuta session/reopen para recargar el codigo nuevo; hasta entonces las tools usan la version vieja."
+                } else {
+                    ""
+                },
             }))
         }
         "open" => {
@@ -160,7 +193,7 @@ async fn session(
             // Si hay un editor del proyecto YA conectado, se reutiliza; si hay
             // un proceso zombie sin conectar, launch_editor lo mata y relanza.
             let editor_connected = registry.has_editor(&proj).await;
-            let (launched, msg) = crate::launcher::launch_editor(
+            let outcome = crate::launcher::launch_editor(
                 &proj,
                 port,
                 godot_path.as_deref(),
@@ -170,16 +203,19 @@ async fn session(
                 "ok": true,
                 "project_path": proj,
                 "daemon_active": true,
-                "launched": launched,
-                "message": msg,
-                "note": "editor abierto/reutilizado — el plugin conecta al WS server automáticamente; si un editor viejo tenía plugin roto se relanza limpio",
+                "launched": outcome.launched,
+                "plugin_changed": outcome.plugin_changed,
+                "plugin_version_source": outcome.source_version,
+                "plugin_version_installed": outcome.installed_version,
+                "message": outcome.msg,
+                "note": "editor abierto/reutilizado — el plugin conecta al WS server automáticamente; si el plugin cambio en disco y el editor ya estaba conectado, ejecuta session/reopen para recargar el codigo nuevo",
             }))
         }
         "reopen" => {
             // Recarga limpia: mata el editor (aunque esté conectado) y relanza.
             // Usado tras settings read-at-startup que devuelven
-            // restart_required: true. Reusa el contexto del proyecto — el
-            // agente NO repite project_path.
+            // restart_required: true, o para recargar el plugin actualizado.
+            // Reusa el contexto del proyecto — el agente NO repite project_path.
             let proj = resolve_project(project_path.as_deref())?;
             let port = ws_port();
             let killed = crate::launcher::close_editor(&proj);
@@ -187,7 +223,7 @@ async fn session(
                 // esperar a que libere el lock
                 std::thread::sleep(std::time::Duration::from_millis(1500));
             }
-            let (launched, msg) = crate::launcher::launch_editor(
+            let outcome = crate::launcher::launch_editor(
                 &proj,
                 port,
                 godot_path.as_deref(),
@@ -197,8 +233,11 @@ async fn session(
                 "ok": true,
                 "project_path": proj,
                 "killed_editor": killed,
-                "launched": launched,
-                "message": msg,
+                "launched": outcome.launched,
+                "plugin_changed": outcome.plugin_changed,
+                "plugin_version_source": outcome.source_version,
+                "plugin_version_installed": outcome.installed_version,
+                "message": outcome.msg,
             }))
         }
         "close" => {

@@ -28,6 +28,8 @@ pub enum EditorChannel {
 pub struct EditorHandle {
     pub project_path: String,
     pub tx: mpsc::UnboundedSender<EditorChannel>,
+    /// Versión del plugin que corre en el editor (reportada en godot_ready).
+    pub plugin_version: Option<String>,
 }
 
 /// Estado compartido del registry.
@@ -72,7 +74,8 @@ impl EditorRegistry {
         tx: mpsc::UnboundedSender<EditorChannel>,
     ) -> String {
         let key = normalize_project_path(&ready.project_path);
-        self.register_ctrl(key, tx).await
+        self.register_ctrl(key, tx, ready.plugin_version.clone())
+            .await
     }
 
     /// Registra un editor por clave canónica ya normalizada.
@@ -80,16 +83,18 @@ impl EditorRegistry {
         &self,
         key: String,
         tx: mpsc::UnboundedSender<EditorChannel>,
+        plugin_version: Option<String>,
     ) -> String {
         let mut state = self.state.lock().await;
+        info!(project_path = %key, plugin_version = ?plugin_version.as_deref(), "editor registered");
         state.editors.insert(
             key.clone(),
             EditorHandle {
                 project_path: key.clone(),
                 tx,
+                plugin_version,
             },
         );
-        info!(project_path = %key, "editor registered");
         key
     }
 
@@ -106,6 +111,13 @@ impl EditorRegistry {
         let key = normalize_project_path(project_path);
         let state = self.state.lock().await;
         state.editors.contains_key(&key)
+    }
+
+    /// Versión del plugin que corre en el editor conectado (si lo hay).
+    pub async fn editor_plugin_version(&self, project_path: &str) -> Option<String> {
+        let key = normalize_project_path(project_path);
+        let state = self.state.lock().await;
+        state.editors.get(&key).and_then(|h| h.plugin_version.clone())
     }
 
     /// Proyectos con editor vivo.

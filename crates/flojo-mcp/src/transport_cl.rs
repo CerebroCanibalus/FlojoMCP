@@ -64,7 +64,10 @@ async fn read_content_length_frame<R: AsyncReadExt + Unpin>(read: &mut R) -> Opt
 
     // Parsear Content-Length
     let header_str = String::from_utf8_lossy(&headers);
-    tracing::debug!("CL-transport: headers recibidos: {:?}", header_str.trim_end());
+    tracing::debug!(
+        "CL-transport: headers recibidos: {:?}",
+        header_str.trim_end()
+    );
     let mut content_length: Option<usize> = None;
     for line in header_str.split("\r\n") {
         if let Some((name, value)) = line.split_once(':') {
@@ -82,7 +85,10 @@ async fn read_content_length_frame<R: AsyncReadExt + Unpin>(read: &mut R) -> Opt
     let content_length = match content_length {
         Some(n) => n,
         None => {
-            tracing::warn!("CL-transport: sin header content-length en: {:?}", header_str);
+            tracing::warn!(
+                "CL-transport: sin header content-length en: {:?}",
+                header_str
+            );
             return None;
         }
     };
@@ -93,7 +99,11 @@ async fn read_content_length_frame<R: AsyncReadExt + Unpin>(read: &mut R) -> Opt
         read.read_exact(&mut body).await.ok()?;
     }
     let preview = String::from_utf8_lossy(&body[..body.len().min(200)]);
-    tracing::debug!("CL-transport: body ({} bytes): {:?}", content_length, preview);
+    tracing::debug!(
+        "CL-transport: body ({} bytes): {:?}",
+        content_length,
+        preview
+    );
     Some(body)
 }
 

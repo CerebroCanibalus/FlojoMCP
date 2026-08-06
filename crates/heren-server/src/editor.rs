@@ -15,6 +15,11 @@ pub fn normalize_project_path(path: &str) -> String {
 pub struct GodotReady {
     #[serde(default)]
     pub project_path: String,
+    /// Versión del plugin que CORRE dentro del editor (leída de plugin.cfg al
+    /// arrancar). El server la compara con la versión source para avisar al
+    /// agente cuando el editor corre una versión antigua (requiere reopen).
+    #[serde(default)]
+    pub plugin_version: Option<String>,
 }
 
 /// Request `tools/call` que el server reenvía al plugin.

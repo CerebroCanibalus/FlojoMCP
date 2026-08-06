@@ -82,6 +82,12 @@ pub fn find_godot_executable() -> Option<String> {
 /// del General (2026-08-04): NUNCA confiar en "ya está instalado" — el editor
 /// puede llevar un plugin obsoleto que rompa la conexión en silencio.
 /// Devuelve (instalado, msg).
+/// Sincroniza el plugin source → proyecto de forma INCREMENTAL: copia solo
+/// archivos que difieren (comparación por contenido) y borra huérfanos del
+/// destino (archivos que ya no existen en source). Devuelve (cambió?, msg).
+///
+/// Antes (v4.3): borraba y recopiaba TODO addons/heren en cada llamada —
+/// innecesario entre versiones. Ahora: si nada cambió, no toca disco.
 pub fn ensure_plugin_installed(project_path: &str) -> (bool, String) {
     let src = plugin_source();
     if !src.join("plugin.cfg").exists() {
@@ -91,19 +97,101 @@ pub fn ensure_plugin_installed(project_path: &str) -> (bool, String) {
     if let Some(parent) = dst.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if dst.exists() {
-        let _ = std::fs::remove_dir_all(&dst);
+    if !dst.exists() {
+        let _ = std::fs::create_dir_all(&dst);
     }
-    match copy_dir_recursive(&src, &dst) {
-        Ok(()) => (true, format!("installed (replace) from {}", src.display())),
-        Err(e) => (false, format!("copy failed: {e}")),
+
+    let src_files = collect_files(&src);
+    let mut changed = false;
+
+    // 1. Copiar solo diffs.
+    for rel in &src_files {
+        let from = src.join(rel);
+        let to = dst.join(rel);
+        if let Some(p) = to.parent() {
+            let _ = std::fs::create_dir_all(p);
+        }
+        if files_differ(&from, &to) && std::fs::copy(&from, &to).is_ok() {
+            changed = true;
+        }
+    }
+
+    // 2. Borrar huérfanos del destino (source es la única verdad).
+    if let Ok(entries) = std::fs::read_dir(&dst) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                let rel = p.strip_prefix(&dst).unwrap_or(&p).to_path_buf();
+                if !src_files.contains(&rel) {
+                    let _ = std::fs::remove_file(&p);
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    if changed {
+        (true, format!("synced {} file(s) from {}", src_files.len(), src.display()))
+    } else {
+        (false, "plugin up-to-date (no changes)".into())
     }
 }
 
+/// Lista de archivos relativos bajo `dir` (recursivo).
+fn collect_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                out.extend(collect_files(&p));
+            } else {
+                out.push(p.strip_prefix(dir).unwrap_or(&p).to_path_buf());
+            }
+        }
+    }
+    out
+}
+
+/// ¿Difieren dos archivos? Comparación por contenido (si falla lectura → true).
+fn files_differ(a: &Path, b: &Path) -> bool {
+    match (std::fs::read(a), std::fs::read(b)) {
+        (Ok(va), Ok(vb)) => va != vb,
+        _ => true,
+    }
+}
+
+/// Lee la versión del plugin instalado en un proyecto (addons/heren/plugin.cfg).
+pub fn read_plugin_version(project_path: &str) -> Option<String> {
+    read_cfg_version(&Path::new(project_path).join("addons").join("heren").join("plugin.cfg"))
+}
+
+/// Lee la versión del plugin source (heren-mcp/addons/heren).
+pub fn source_plugin_version() -> Option<String> {
+    read_cfg_version(&plugin_source().join("plugin.cfg"))
+}
+
+fn read_cfg_version(cfg_path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(cfg_path).ok()?;
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(v) = t.strip_prefix("version=") {
+            let v = v.trim().trim_matches('"').trim();
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
 /// Añade [editor_plugins] enabled=PackedStringArray(...) a project.godot.
-/// NORMALIZA el formato: si existe una línea vieja `enabled_plugins=["..."]`
-/// (formato Godot 3 / manual), la reemplaza por el formato Godot 4 correcto.
-/// Sin normalización, Godot ignora el plugin en silencio.
+/// IDEMPOTENTE y NORMALIZADORA: reemplaza CUALQUIER línea `enabled=` dentro de
+/// la sección [editor_plugins] (vacía `PackedStringArray()`, nombre desnudo
+/// `"heren"`, ruta vieja, o duplicadas) por la única línea canónica con la ruta
+/// completa. Solo escribe disco si el contenido cambió; verifica post-escritura.
+///
+/// Sin normalización: un editor vivo que guarde project.godot al salir (o un
+/// estado previo `enabled=PackedStringArray()`) dejaría el plugin deshabilitado
+/// en silencio, y las líneas duplicadas rompen el parseo de Godot.
 pub fn enable_plugin_in_project(project_path: &str) -> bool {
     let pg = Path::new(project_path).join("project.godot");
     if !pg.exists() {
@@ -115,40 +203,69 @@ pub fn enable_plugin_in_project(project_path: &str) -> bool {
     };
     let plugin_line = "enabled=PackedStringArray(\"res://addons/heren/plugin.cfg\")";
 
-    // 1. Si ya está con el formato correcto → no tocar.
-    if text.contains(plugin_line) {
+    let mut out = String::new();
+    let mut in_section = false;
+    let mut enabled_written = false;
+    let mut section_present = false;
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            // Cambio de sección: si acabamos de salir de [editor_plugins] y aún
+            // no escribimos enabled, insertarlo aquí (caso: sección vacía).
+            if in_section && !enabled_written {
+                out.push_str(plugin_line);
+                out.push('\n');
+                enabled_written = true;
+            }
+            in_section = trimmed == "[editor_plugins]";
+            if in_section {
+                section_present = true;
+            }
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        if in_section && trimmed.starts_with("enabled=") {
+            if !enabled_written {
+                out.push_str(plugin_line);
+                out.push('\n');
+                enabled_written = true;
+            }
+            // Líneas `enabled=` duplicadas se descartan (solo la primera vale).
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+
+    // Cierre de sección al final del archivo (o sección inexistente).
+    if !enabled_written {
+        if !section_present {
+            out.push_str("\n[editor_plugins]\n");
+        }
+        out.push_str(plugin_line);
+        out.push('\n');
+    }
+
+    // Solo escribir si cambió (no tocar disco innecesariamente).
+    if out == text {
+        return false;
+    }
+    if std::fs::write(&pg, out).is_err() {
         return false;
     }
 
-    // 2. Si hay una línea vieja con "addons/heren/plugin.cfg" pero formato
-    //    incorrecto (enabled_plugins=[...]) → reemplazarla.
-    let mut new_text = text.clone();
-    if new_text.contains("addons/heren/plugin.cfg") {
-        let old_lines: Vec<String> = new_text
+    // Verificación post-escritura: exactamente 1 línea enabled= con la canónica.
+    if let Ok(verify) = std::fs::read_to_string(&pg) {
+        let count = verify
             .lines()
-            .filter(|l| l.contains("addons/heren/plugin.cfg") && !l.contains(plugin_line))
-            .map(|l| l.to_string())
-            .collect();
-        for old in old_lines {
-            new_text = new_text.replace(&old, plugin_line);
-        }
-    } else {
-        // 3. No existe ninguna referencia → añadir la sección.
-        new_text = if new_text.contains("[editor_plugins]") {
-            // Añadir a la sección existente (tras el header).
-            new_text.replace(
-                "[editor_plugins]",
-                &format!("[editor_plugins]\n{plugin_line}"),
-            )
-        } else {
-            format!(
-                "{}\n\n[editor_plugins]\n{}\n",
-                new_text.trim_end(),
-                plugin_line
-            )
-        };
+            .filter(|l| l.trim().starts_with("enabled="))
+            .count();
+        let canonical_present = verify.lines().any(|l| l.trim() == plugin_line);
+        return canonical_present && count == 1;
     }
-    std::fs::write(&pg, new_text).is_ok()
+    false
 }
 
 /// PIDs de procesos Godot editor corriendo para el proyecto (WMI en Windows).
@@ -209,54 +326,115 @@ pub fn is_editor_running(project_path: &str) -> bool {
     !godot_processes_for(project_path).is_empty()
 }
 
+/// Resultado estructurado de `launch_editor` — el server lo expone al agente
+/// para que sepa si el plugin está al día o necesita `session/reopen`.
+pub struct LaunchOutcome {
+    pub launched: bool,
+    pub msg: String,
+    /// ¿El plugin cambió en disco (source vs proyecto) durante este launch?
+    pub plugin_changed: bool,
+    /// Versión del plugin source (server).
+    pub source_version: Option<String>,
+    /// Versión del plugin instalado en el proyecto (disco).
+    pub installed_version: Option<String>,
+}
+
 /// Lanza el editor Godot con el plugin para el proyecto.
-/// No duplica si ya está corriendo (devuelve (false, "already running")).
 ///
-/// Robusto frente a "editor zombie": `editor_connected` indica si el proceso
-/// Godot del proyecto (si existe) está YA conectado al WS. Si hay un proceso
-/// pero NO conectado (plugin obsoleto/roto o editor colgado), lo matamos y
-/// lanzamos uno nuevo limpio. La conexión se evalúa antes de llamar (async).
+/// Política "plugin siempre encendido + actualización inteligente":
+/// 1. Si un editor del proyecto está CONECTADO al WS y el plugin NO cambió →
+///    reutilizarlo, cero trabajo (no relanza).
+/// 2. Si está conectado pero el plugin SÍ cambió → NO relanzar (rompería el
+///    flujo en marcha): avisar al agente vía `plugin_changed` que ejecute
+///    `session/reopen` para recargar el plugin nuevo.
+/// 3. Editor zombie (proceso sin conectar) → matarlo PRIMERO, luego escribir
+///    plugin+enable (sin editor vivo que pise project.godot) y relanzar limpio.
+///
+/// El enable solo se escribe en el camino de relanzamiento, nunca sobre un
+/// editor vivo — elimina el lost-update de `[editor_plugins]`.
 pub fn launch_editor(
     project_path: &str,
     port: u16,
     godot_path: Option<&str>,
     editor_connected: bool,
-) -> (bool, String) {
+) -> LaunchOutcome {
     let godot = match godot_path {
         Some(p) if !p.is_empty() => Some(p.to_string()),
         _ => find_godot_executable(),
     };
     let Some(godot) = godot else {
-        return (false, "no Godot executable found (set GODOT_EXE)".into());
+        return LaunchOutcome {
+            launched: false,
+            msg: "no Godot executable found (set GODOT_EXE)".into(),
+            plugin_changed: false,
+            source_version: source_plugin_version(),
+            installed_version: read_plugin_version(project_path),
+        };
     };
     if !Path::new(project_path).exists() {
-        return (false, format!("project not found: {project_path}"));
+        return LaunchOutcome {
+            launched: false,
+            msg: format!("project not found: {project_path}"),
+            plugin_changed: false,
+            source_version: source_plugin_version(),
+            installed_version: read_plugin_version(project_path),
+        };
     }
-    // Siempre sincronizar el plugin al proyecto antes de lanzar, para que el
-    // editor cargue handlers ACTUALIZADOS (evita editor zombie con plugin viejo).
-    ensure_plugin_installed(project_path);
-    enable_plugin_in_project(project_path);
-    write_last_project(project_path);
 
-    // Si ya hay proceso Godot del proyecto:
-    //  - Si está CONECTADO al WS -> reutilizarlo (no duplicar).
-    //  - Si NO está conectado (zombie: plugin roto/obsoleto/editor colgado)
-    //    -> matarlo y lanzar limpio.
+    // Sincronizar plugin (incremental): solo diffs, sin reinstalación total.
+    let (plugin_changed, sync_msg) = ensure_plugin_installed(project_path);
+    let source_version = source_plugin_version();
+    let installed_version = read_plugin_version(project_path);
+
+    // Editor ya conectado → reutilizar. Si el plugin cambió, avisamos que hace
+    // falta reopen para recargar el código nuevo (nunca relanzar a medias).
+    if editor_connected {
+        let msg = if plugin_changed {
+            format!(
+                "editor already running (connected); PLUGIN ACTUALIZADO en disco \
+                 (v{installed} -> v{source}). Ejecuta session/reopen para recargar \
+                 el plugin con el código nuevo.",
+                installed = installed_version.as_deref().unwrap_or("?"),
+                source = source_version.as_deref().unwrap_or("?"),
+            )
+        } else {
+            format!(
+                "editor already running (connected); plugin up-to-date v{} ({sync_msg})",
+                source_version.as_deref().unwrap_or("?"),
+            )
+        };
+        return LaunchOutcome {
+            launched: false,
+            msg,
+            plugin_changed,
+            source_version,
+            installed_version,
+        };
+    }
+
+    // ¿Proceso zombie (corriendo pero sin conectar)? Matarlo ANTES de escribir
+    // project.godot — así ningún editor vivo puede pisar el enable.
     if is_editor_running(project_path) {
-        if editor_connected {
-            info!(
-                project_path,
-                "editor already running AND connected; reusing"
-            );
-            return (false, "already running (connected)".into());
-        }
         info!(
             project_path,
-            "editor running but NOT connected; killing zombie and relaunching"
+            "editor running but NOT connected; killing zombie before writing plugin config"
         );
         close_editor(project_path);
-        // dar tiempo a que libere el lock
         std::thread::sleep(std::time::Duration::from_millis(1500));
+    }
+
+    // Escribir enable SOLO ahora (editor muerto o inexistente).
+    let enabled = enable_plugin_in_project(project_path);
+    write_last_project(project_path);
+
+    if !enabled {
+        return LaunchOutcome {
+            launched: false,
+            msg: "no editor launched: enable_plugin_in_project failed (project.godot no escrito correctamente)".into(),
+            plugin_changed,
+            source_version,
+            installed_version,
+        };
     }
 
     info!(godot = %godot, project_path, "launching Godot editor");
@@ -269,8 +447,20 @@ pub fn launch_editor(
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
     match cmd.spawn() {
-        Ok(_) => (true, "launched".into()),
-        Err(e) => (false, format!("launch failed: {e}")),
+        Ok(_) => LaunchOutcome {
+            launched: true,
+            msg: format!("launched (plugin synced: {sync_msg})"),
+            plugin_changed,
+            source_version,
+            installed_version,
+        },
+        Err(e) => LaunchOutcome {
+            launched: false,
+            msg: format!("launch failed: {e}"),
+            plugin_changed,
+            source_version,
+            installed_version,
+        },
     }
 }
 
@@ -372,23 +562,6 @@ fn normalize_cmd_path(p: &str) -> String {
     p.replace('\\', "/").trim_end_matches('/').to_lowercase()
 }
 
-/// Copia recursiva de un directorio.
-fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dst)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
-        let from = entry.path();
-        let to = dst.join(entry.file_name());
-        if ty.is_dir() {
-            copy_dir_recursive(&from, &to)?;
-        } else {
-            std::fs::copy(&from, &to)?;
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,5 +609,130 @@ mod tests {
             cmd.contains(&proj_norm),
             "cmd {cmd} debe contener {proj_norm}"
         );
+    }
+
+    const CANONICAL: &str = "enabled=PackedStringArray(\"res://addons/heren/plugin.cfg\")";
+
+    fn write_project(dir: &std::path::Path, content: &str) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("project.godot"), content).unwrap();
+    }
+
+    fn read_enabled_lines(dir: &std::path::Path) -> Vec<String> {
+        let text = std::fs::read_to_string(dir.join("project.godot")).unwrap();
+        text.lines()
+            .filter(|l| l.trim().starts_with("enabled="))
+            .map(|l| l.trim().to_string())
+            .collect()
+    }
+
+    /// Bug: `enabled=PackedStringArray()` (editor vivo guardó al salir sin plugin).
+    /// Debe normalizarse a la línea canónica — 1 sola línea, sin duplicar.
+    #[test]
+    fn enable_normalizes_empty_array() {
+        let dir = std::env::temp_dir().join("heren_enable_empty");
+        let _ = std::fs::remove_dir_all(&dir);
+        write_project(
+            &dir,
+            "[application]\nconfig/name=\"test\"\n\n[editor_plugins]\nenabled=PackedStringArray()\n",
+        );
+        let changed = enable_plugin_in_project(dir.to_str().unwrap());
+        assert!(changed, "debe escribir (estado vacío → canónico)");
+        let lines = read_enabled_lines(&dir);
+        assert_eq!(lines.len(), 1, "exactamente 1 línea enabled: {lines:?}");
+        assert_eq!(lines[0], CANONICAL);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Fix manual previo dejó `enabled=PackedStringArray("heren")` (nombre desnudo).
+    /// Debe normalizarse a la ruta completa — sin duplicar.
+    #[test]
+    fn enable_normalizes_bare_name() {
+        let dir = std::env::temp_dir().join("heren_enable_bare");
+        let _ = std::fs::remove_dir_all(&dir);
+        write_project(
+            &dir,
+            "[application]\nconfig/name=\"test\"\n\n[editor_plugins]\nenabled=PackedStringArray(\"heren\")\n",
+        );
+        let changed = enable_plugin_in_project(dir.to_str().unwrap());
+        assert!(changed, "debe escribir (nombre desnudo → ruta completa)");
+        let lines = read_enabled_lines(&dir);
+        assert_eq!(lines.len(), 1, "exactamente 1 línea enabled: {lines:?}");
+        assert_eq!(lines[0], CANONICAL);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Duplicadas (ruta + nombre) — la normalización debe colapsarlas a 1.
+    #[test]
+    fn enable_collapses_duplicates() {
+        let dir = std::env::temp_dir().join("heren_enable_dup");
+        let _ = std::fs::remove_dir_all(&dir);
+        write_project(
+            &dir,
+            "[application]\nconfig/name=\"test\"\n\n[editor_plugins]\nenabled=PackedStringArray(\"res://addons/heren/plugin.cfg\")\nenabled=PackedStringArray(\"heren\")\n",
+        );
+        let changed = enable_plugin_in_project(dir.to_str().unwrap());
+        assert!(changed, "debe escribir (duplicadas → 1 canónica)");
+        let lines = read_enabled_lines(&dir);
+        assert_eq!(lines.len(), 1, "exactamente 1 línea enabled: {lines:?}");
+        assert_eq!(lines[0], CANONICAL);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Sin sección [editor_plugins] — debe crearla con la línea canónica.
+    #[test]
+    fn enable_creates_section_when_missing() {
+        let dir = std::env::temp_dir().join("heren_enable_nosect");
+        let _ = std::fs::remove_dir_all(&dir);
+        write_project(&dir, "[application]\nconfig/name=\"test\"\n");
+        let changed = enable_plugin_in_project(dir.to_str().unwrap());
+        assert!(changed, "debe escribir (sección ausente)");
+        let lines = read_enabled_lines(&dir);
+        assert_eq!(lines.len(), 1, "exactamente 1 línea enabled: {lines:?}");
+        assert_eq!(lines[0], CANONICAL);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Idempotencia: ya canónico → NO debe escribir (return false).
+    #[test]
+    fn enable_is_idempotent_when_canonical() {
+        let dir = std::env::temp_dir().join("heren_enable_idem");
+        let _ = std::fs::remove_dir_all(&dir);
+        write_project(
+            &dir,
+            &format!(
+                "[application]\nconfig/name=\"test\"\n\n[editor_plugins]\n{CANONICAL}\n"
+            ),
+        );
+        let changed = enable_plugin_in_project(dir.to_str().unwrap());
+        assert!(!changed, "no debe escribir si ya está canónico");
+        let lines = read_enabled_lines(&dir);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0], CANONICAL);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// La sección [editor_plugins] vacía (sin línea enabled) → añadir dentro,
+    /// NO crear una segunda sección duplicada al final.
+    #[test]
+    fn enable_adds_line_inside_existing_empty_section() {
+        let dir = std::env::temp_dir().join("heren_enable_empty_section");
+        let _ = std::fs::remove_dir_all(&dir);
+        write_project(
+            &dir,
+            "[application]\nconfig/name=\"test\"\n\n[editor_plugins]\n\n[application]\nconfig/version=\"1\"\n",
+        );
+        let changed = enable_plugin_in_project(dir.to_str().unwrap());
+        assert!(changed);
+        let text = std::fs::read_to_string(dir.join("project.godot")).unwrap();
+        assert_eq!(
+            text.matches("[editor_plugins]").count(),
+            1,
+            "solo 1 sección editor_plugins, no duplicada"
+        );
+        let lines = read_enabled_lines(&dir);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0], CANONICAL);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

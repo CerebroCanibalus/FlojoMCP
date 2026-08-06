@@ -136,10 +136,18 @@ async fn handle_frame(
                 .and_then(|p| p.as_str())
                 .unwrap_or("")
                 .to_string();
+            let plugin_version = params
+                .get("plugin_version")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
             let key = normalize_project_path(&path);
-            info!(project_path = %key, "godot_ready");
+            info!(
+                project_path = %key,
+                plugin_version = ?plugin_version,
+                "godot_ready"
+            );
             // El registry.register toma el tx (canal de salida).
-            registry.register_ctrl(key.clone(), tx.clone()).await;
+            registry.register_ctrl(key.clone(), tx.clone(), plugin_version).await;
             *project_path = Some(key);
         }
         "notifications/ping" | "notifications/pong" => {

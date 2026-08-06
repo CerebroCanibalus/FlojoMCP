@@ -74,11 +74,7 @@ pub fn collect_tool_infos() -> Vec<Tool> {
                 Value::Object(o) => o,
                 _ => JsonObject::new(),
             };
-            Tool::new(
-                tool.name(),
-                tool.description().unwrap_or(""),
-                schema,
-            )
+            Tool::new(tool.name(), tool.description().unwrap_or(""), schema)
         })
         .collect()
 }
