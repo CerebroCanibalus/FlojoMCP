@@ -835,6 +835,9 @@ async fn skeleton(
     chain: Option<Value>,
     from_bone: Option<String>,
     depth: i64,
+    compact: Option<bool>,
+    context: Option<bool>,
+    compare: Option<Value>,
 ) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
@@ -869,6 +872,9 @@ async fn skeleton(
         ("chain", chain),
         ("from_bone", from_bone.map(Value::String)),
         ("depth", Some(json!(depth))),
+        ("compact", compact.map(Value::Bool)),
+        ("context", context.map(Value::Bool)),
+        ("compare", compare),
     ]);
     forward(registry, &proj, &format!("skeleton/{action}"), a).await
 }
