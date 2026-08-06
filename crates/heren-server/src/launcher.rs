@@ -485,53 +485,6 @@ pub fn close_editor(project_path: &str) -> bool {
     true
 }
 
-/// Mata OTROS procesos heren-server.exe (single-instance del WS server).
-///
-/// OpenCode lanza un heren-server por sesión/chat; si el anterior no se mató,
-/// el puerto WS (9099) queda tomado por un proceso huérfano cuyo runtime MCP
-/// ya murió. El editor conecta a ESE proceso (handshake nunca completa) y las
-/// tools de la sesión nueva ven "no editor connected". Al arrancar matamos los
-/// viejos (nunca el actual: se filtra por PID).
-#[cfg(windows)]
-pub fn kill_previous_servers() {
-    let self_pid = std::process::id();
-    let out = Command::new("tasklist")
-        .args(["/FI", "IMAGENAME eq heren-server.exe", "/FO", "CSV", "/NH"])
-        .output();
-    if let Ok(out) = out {
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
-            // CSV: "heren-server.exe","PID","Session","Session#","MemUsage"
-            let parts: Vec<&str> = line.split(',').collect();
-            if parts.len() < 2 {
-                continue;
-            }
-            let pid_str = parts[1].trim_matches('"');
-            if let Ok(pid) = pid_str.parse::<u32>() {
-                if pid != self_pid {
-                    let _ = Command::new("taskkill")
-                        .args(["/F", "/PID", &pid.to_string()])
-                        .output();
-                }
-            }
-        }
-    }
-}
-
-#[cfg(not(windows))]
-pub fn kill_previous_servers() {
-    let self_pid = std::process::id();
-    let out = Command::new("pgrep").args(["-f", "heren-server"]).output();
-    if let Ok(out) = out {
-        for line in String::from_utf8_lossy(&out.stdout).lines() {
-            if let Ok(pid) = line.trim().parse::<u32>() {
-                if pid != self_pid {
-                    let _ = Command::new("kill").arg("-9").arg(pid.to_string()).output();
-                }
-            }
-        }
-    }
-}
-
 /// Ruta del archivo de sesión (.heren/session.json).
 pub fn session_file(project_path: &str) -> PathBuf {
     Path::new(project_path).join(".heren").join("session.json")

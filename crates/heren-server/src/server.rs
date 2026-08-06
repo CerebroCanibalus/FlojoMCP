@@ -266,13 +266,35 @@ async fn session(
     }
 }
 
-/// Lee el puerto WS del env (default 9099).
+/// Lee el puerto WS (default 9099). SIEMPRE cacheado con OnceLock: todas las
+/// llamadas del proceso devuelven el mismo puerto (el WS server bindea Y
+/// `session/open` lo pasa al editor vía HEREN_MCP_PORT — deben coincidir).
+///
+/// CRÍTICO multi-sesión (fix 2026-08-06): OpenCode lanza un heren-server por
+/// sesión/chat/agente. Si 9099 ya está tomado por OTRA sesión viva, este
+/// proceso prueba 9099+1, 9099+2… hasta encontrar uno libre. NUNCA matamos
+/// otros heren-server (kill_previous_servers ELIMINADO: mataba los servers
+/// de sesiones OpenCode hermanas → "MCP connection closed" + AbortError).
 fn ws_port() -> u16 {
-    std::env::var("HEREN_WS_ADDR")
-        .ok()
-        .and_then(|a| a.rsplit(':').next().map(|s| s.to_string()))
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(9099)
+    static PORT: OnceLock<u16> = OnceLock::new();
+    *PORT.get_or_init(|| {
+        let base = std::env::var("HEREN_WS_ADDR")
+            .ok()
+            .and_then(|a| a.rsplit(':').next().map(|s| s.to_string()))
+            .and_then(|p| p.parse().ok())
+            .unwrap_or(9099);
+        // HEREN_WS_ADDR explícito → respetar sin buscar (el usuario lo fijó).
+        if std::env::var("HEREN_WS_ADDR").is_ok() {
+            return base;
+        }
+        // Buscar puerto libre partiendo de 9099 (otra sesión puede tenerlo).
+        for port in base..base + 20 {
+            if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+                return port;
+            }
+        }
+        base // todos ocupados: improbable; el bind fallará con error claro
+    })
 }
 
 // ============================================================
@@ -1178,24 +1200,19 @@ async fn health(project_path: Option<String>) -> Result<Value, ToolError> {
 pub async fn run() -> Result<(), ServerError> {
     EditorRegistry::init_global();
 
-    // Single-instance del WS server: si hay OTRO heren-server con el puerto
-    // 9099 (p.ej. de una sesión OpenCode anterior que no se mató), matarlo
-    // ANTES de bindear. Sin esto: el editor conecta al proceso VIEJO (cuyo
-    // runtime MCP murió → handshake WS "not finished"), y las tools de esta
-    // sesión van al proceso NUEVO sin editores → "no editor connected".
-    let ws_addr = std::env::var("HEREN_WS_ADDR").unwrap_or_else(|_| "127.0.0.1:9099".into());
-    crate::launcher::kill_previous_servers();
-
     // WS plugin server: el EditorPlugin Godot conecta aquí (patrón gopeak).
-    // Si el bind falla (puerto tomado), NO continuar en silencio: las tools
-    // funcionarían sin WS server y el error sería confuso. Falla limpio.
+    // Multi-sesión (fix 2026-08-06): CADA heren-server de cada sesión OpenCode
+    // bindea su PROPIO puerto libre (ws_port cachea el mismo para session/open).
+    // NO matamos otros heren-server — eso asesinaba servers de sesiones
+    // hermanas a mitad de operación (MCP connection closed + AbortError).
+    let ws_addr = format!("127.0.0.1:{}", ws_port());
     let ws_addr_clone = ws_addr.clone();
     tokio::spawn(async move {
         if let Err(e) = crate::ws_plugin_server::run_ws_plugin_server(&ws_addr_clone).await {
             eprintln!("[heren-server] WS plugin server error: {e}");
             eprintln!(
                 "[heren-server] CRÍTICO: WS server no disponible en {ws_addr_clone} — \
-                 mata cualquier heren-server.exe viejo y reinicia OpenCode"
+                 el editor no podrá conectar; verifica que HEREN_WS_ADDR no esté ocupado"
             );
         }
     });
