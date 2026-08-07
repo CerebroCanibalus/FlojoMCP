@@ -79,6 +79,33 @@ fn args(entries: &[(&str, Option<Value>)]) -> Value {
     Value::Object(m)
 }
 
+/// Normaliza un scene_path del agente a la forma canónica de Godot
+/// (`res://` prefix, forward slashes, sin trailing slash). El plugin compara
+/// `scene_file_path` (siempre `res://...` normalizado por Godot) contra la key
+/// del SceneRegistry; si el agente manda `scenes/x.tscn` (sin res://),
+/// backslashes o trailing slash, el match falla → la escena se registra como
+/// fantasma y save/open divergen de la pestaña real (fix 2026-08-06).
+/// Empty string → sin cambio (las tools lo tratan como "no path").
+fn normalize_scene_path(path: &str) -> String {
+    let s = path.trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    let replaced = s.replace('\\', "/");
+    let trimmed = replaced.trim_end_matches('/').to_string();
+    // `res:/...` (tras convertir backslashes) o `res://...` ya son canónicos.
+    // Cualquier otro prefijo (`scenes/...`, `../`, absoluto) → anteponer res://
+    if trimmed.starts_with("res://") || trimmed.starts_with("res:/") {
+        // Normalizar `res:/` → `res://` (Godot exige doble slash).
+        if trimmed.starts_with("res:/") && !trimmed.starts_with("res://") {
+            return format!("res://{}", &trimmed[5..]);
+        }
+        trimmed
+    } else {
+        format!("res://{trimmed}")
+    }
+}
+
 /// Reenvía tools/call al editor y devuelve el resultado desenvuelto.
 async fn forward(
     registry: &EditorRegistry,
@@ -312,10 +339,11 @@ async fn scene(
 ) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
-    let explicit_path = scene_path.clone().unwrap_or_default();
+    let explicit_path = scene_path.clone().map(|p| normalize_scene_path(&p)).unwrap_or_default();
+    let scene_path = scene_path.map(|p| normalize_scene_path(&p));
     let a = args(&[
         ("scene_path", scene_path.map(Value::String)),
-        ("output_path", output_path.map(Value::String)),
+        ("output_path", output_path.map(|p| normalize_scene_path(&p)).map(Value::String)),
         ("root_type", root_type.map(Value::String)),
         ("root_name", root_name.map(Value::String)),
     ]);
@@ -360,7 +388,7 @@ async fn node(
     let a = apply_scene_context(
         &proj,
         args(&[
-            ("scene_path", scene_path.map(Value::String)),
+            ("scene_path", scene_path.as_deref().map(normalize_scene_path).map(Value::String)),
             ("node_path", node_path.map(Value::String)),
             ("node_type", node_type.map(Value::String)),
             ("node_name", node_name.map(Value::String)),
@@ -641,7 +669,7 @@ async fn shader(
     let a = apply_scene_context(
         &proj,
         args(&[
-            ("scene_path", scene_path.map(Value::String)),
+            ("scene_path", scene_path.as_deref().map(normalize_scene_path).map(Value::String)),
             ("shader_path", shader_path.map(Value::String)),
             ("shader_type", Some(json!(shader_type))),
             ("code", code.map(Value::String)),
@@ -742,7 +770,7 @@ async fn animation(
     let a = apply_scene_context(
         &proj,
         args(&[
-            ("scene_path", scene_path.map(Value::String)),
+            ("scene_path", scene_path.as_deref().map(normalize_scene_path).map(Value::String)),
             ("parent_path", Some(json!(parent_path))),
             ("player_name", Some(json!(player_name))),
             ("player_path", player_path.map(Value::String)),
@@ -929,7 +957,7 @@ async fn tilemap(
     let a = apply_scene_context(
         &proj,
         args(&[
-            ("scene_path", scene_path.map(Value::String)),
+            ("scene_path", scene_path.as_deref().map(normalize_scene_path).map(Value::String)),
             ("tileset_path", tileset_path.map(Value::String)),
             ("tilemap_path", tilemap_path.map(Value::String)),
             ("layer", Some(json!(layer))),
@@ -961,7 +989,7 @@ async fn debug(
 ) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
-    let a = args(&[("scene_path", scene_path.map(Value::String))]);
+    let a = args(&[("scene_path", scene_path.as_deref().map(normalize_scene_path).map(Value::String))]);
     forward(registry, &proj, &format!("debug/{action}"), a).await
 }
 
@@ -981,7 +1009,7 @@ async fn validate(
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
     let a = args(&[
-        ("scene_path", scene_path.map(Value::String)),
+        ("scene_path", scene_path.as_deref().map(normalize_scene_path).map(Value::String)),
         ("script_path", script_path.map(Value::String)),
         ("node_path", node_path.map(Value::String)),
         ("resource_path", resource_path.map(Value::String)),
@@ -1011,7 +1039,7 @@ async fn signal(
     let a = apply_scene_context(
         &proj,
         args(&[
-            ("scene_path", scene_path.map(Value::String)),
+            ("scene_path", scene_path.as_deref().map(normalize_scene_path).map(Value::String)),
             ("from_node", from_node.map(Value::String)),
             ("to_node", to_node.map(Value::String)),
             ("signal_name", signal_name.map(Value::String)),
@@ -1162,7 +1190,7 @@ async fn visual(
     let a = apply_scene_context(
         &proj,
         args(&[
-            ("scene_path", scene_path.map(Value::String)),
+            ("scene_path", scene_path.as_deref().map(normalize_scene_path).map(Value::String)),
             ("max_depth", Some(json!(max_depth))),
             ("viewport", Some(json!(viewport))),
             ("max_side", Some(json!(max_side))),
@@ -1252,5 +1280,31 @@ mod tests {
     fn unwrap_result_passthrough_non_text() {
         let raw = json!({"raw": [1, 2, 3]});
         assert_eq!(unwrap_result(&raw), raw);
+    }
+
+    #[test]
+    fn normalize_scene_path_adds_res_prefix() {
+        assert_eq!(normalize_scene_path("scenes/level1.tscn"), "res://scenes/level1.tscn");
+    }
+
+    #[test]
+    fn normalize_scene_path_converts_backslashes() {
+        assert_eq!(normalize_scene_path("res:\\scenes\\level1.tscn"), "res://scenes/level1.tscn");
+    }
+
+    #[test]
+    fn normalize_scene_path_strips_trailing_slash() {
+        assert_eq!(normalize_scene_path("res://scenes/level1.tscn/"), "res://scenes/level1.tscn");
+    }
+
+    #[test]
+    fn normalize_scene_path_keeps_clean() {
+        assert_eq!(normalize_scene_path("res://scenes/level1.tscn"), "res://scenes/level1.tscn");
+    }
+
+    #[test]
+    fn normalize_scene_path_empty_stays_empty() {
+        assert_eq!(normalize_scene_path(""), "");
+        assert_eq!(normalize_scene_path("   "), "");
     }
 }
