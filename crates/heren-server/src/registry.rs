@@ -37,6 +37,16 @@ pub struct EditorHandle {
 pub struct RegistryState {
     editors: HashMap<String, EditorHandle>,
     pending: HashMap<String, oneshot::Sender<Result<Value, String>>>,
+    /// Escenas con cambios sin guardar por proyecto (rediseño persistencia
+    /// 2026-08-07): el agente muta el árbol vivo, `dirty` lo recuerda, y el
+    /// cierre de sesión (o flush-before-destroy) persiste. Si el editor se
+    /// cierra sin `session/close`, `unexpected_close` se marca y TODAS las
+    /// tools fallan con error hasta `session/open` de nuevo (fail-fast).
+    dirty: HashMap<String, std::collections::HashSet<String>>,
+    unexpected_close: HashMap<String, std::collections::HashSet<String>>,
+    /// Proyectos en cierre GRACEFUL (session/close en curso): la desconexión
+    /// WS no debe marcar unexpected_close.
+    graceful_closing: std::collections::HashSet<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -128,6 +138,102 @@ impl EditorRegistry {
         keys
     }
 
+    /// Marca una escena como dirty (con cambios sin guardar) para el proyecto.
+    /// Rediseño persistencia 2026-08-07: el server recuerda qué escenas el
+    /// agente tocó; `scene/save` las limpia; `session/close` hace flush.
+    pub async fn mark_dirty(&self, project_path: &str, scene_path: &str) {
+        let key = normalize_project_path(project_path);
+        if scene_path.is_empty() {
+            return;
+        }
+        let mut state = self.state.lock().await;
+        state
+            .dirty
+            .entry(key)
+            .or_default()
+            .insert(scene_path.to_string());
+    }
+
+    /// Limpia una escena tras guardarla (scene/save o flush).
+    pub async fn clean_dirty(&self, project_path: &str, scene_path: &str) {
+        let key = normalize_project_path(project_path);
+        let mut state = self.state.lock().await;
+        if let Some(set) = state.dirty.get_mut(&key) {
+            set.remove(scene_path);
+            if set.is_empty() {
+                state.dirty.remove(&key);
+            }
+        }
+    }
+
+    /// Escenas dirty del proyecto (ordenadas).
+    pub async fn dirty_scenes(&self, project_path: &str) -> Vec<String> {
+        let key = normalize_project_path(project_path);
+        let state = self.state.lock().await;
+        let mut v: Vec<String> = state
+            .dirty
+            .get(&key)
+            .map(|s| s.iter().cloned().collect())
+            .unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    /// Marca el cierre INESPERADO del editor (WS cayó sin session/close).
+    /// Guarda las dirty que quedaban para el diagnóstico del agente.
+    pub async fn mark_unexpected_close(&self, project_path: &str) {
+        let key = normalize_project_path(project_path);
+        let mut state = self.state.lock().await;
+        let dirty = state.dirty.remove(&key).unwrap_or_default();
+        state.unexpected_close.insert(key, dirty);
+    }
+
+    /// ¿El editor se cerró inesperadamente (requiere session/open)?
+    pub async fn unexpected_close(&self, project_path: &str) -> Option<Vec<String>> {
+        let key = normalize_project_path(project_path);
+        let state = self.state.lock().await;
+        let mut v: Vec<String> = state
+            .unexpected_close
+            .get(&key)
+            .map(|s| s.iter().cloned().collect())
+            .unwrap_or_default();
+        v.sort();
+        if v.is_empty() && !state.unexpected_close.contains_key(&key) {
+            None
+        } else {
+            Some(v)
+        }
+    }
+
+    /// Limpia el flag de cierre inesperado (tras session/open o close normal).
+    pub async fn clear_unexpected_close(&self, project_path: &str) {
+        let key = normalize_project_path(project_path);
+        let mut state = self.state.lock().await;
+        state.unexpected_close.remove(&key);
+    }
+
+    /// Marca el proyecto como en cierre GRACEFUL (session/close). La
+    /// desconexión WS que sigue NO marca unexpected_close.
+    pub async fn mark_graceful_close(&self, project_path: &str) {
+        let key = normalize_project_path(project_path);
+        let mut state = self.state.lock().await;
+        state.graceful_closing.insert(key);
+    }
+
+    /// ¿La desconexión WS de este proyecto fue un cierre graceful?
+    pub async fn is_graceful_close(&self, project_path: &str) -> bool {
+        let key = normalize_project_path(project_path);
+        let state = self.state.lock().await;
+        state.graceful_closing.contains(&key)
+    }
+
+    /// Consume y limpia el flag de cierre graceful (una sola vez por close).
+    pub async fn take_graceful_close(&self, project_path: &str) -> bool {
+        let key = normalize_project_path(project_path);
+        let mut state = self.state.lock().await;
+        state.graceful_closing.remove(&key)
+    }
+
     /// Envía `tools/call` al editor y espera la respuesta correlacionada.
     pub async fn call_tool(
         &self,
@@ -138,6 +244,23 @@ impl EditorRegistry {
         let key = normalize_project_path(project_path);
         let tx = {
             let state = self.state.lock().await;
+            // Fail-fast (rediseño persistencia 2026-08-07): si el editor se
+            // cerró SIN session/close, el agente debe saberlo INMEDIATAMENTE
+            // (el trabajo se interrumpió), no seguir contra un editor muerto.
+            if let Some(dirty) = state.unexpected_close.get(&key) {
+                let paths: Vec<String> = dirty.iter().cloned().collect();
+                return Err(format!(
+                    "editor_closed_unexpectedly: el editor se cerró sin session/close; \
+                     había {} escena(s) con cambios sin guardar: {}. \
+                     Ejecuta session/open para reconectar y session/health para diagnosticar.",
+                    paths.len(),
+                    if paths.is_empty() {
+                        "(sin escenas sucias)".to_string()
+                    } else {
+                        paths.join(", ")
+                    }
+                ));
+            }
             state
                 .editors
                 .get(&key)
@@ -250,5 +373,51 @@ mod tests {
             normalize_project_path(r"D:\proj\"),
             normalize_project_path("D:/proj")
         );
+    }
+
+    #[tokio::test]
+    async fn dirty_tracking_mark_clean_and_list() {
+        let r = EditorRegistry::new();
+        r.mark_dirty("D:/proj", "res://a.tscn").await;
+        r.mark_dirty("D:/proj", "res://b.tscn").await;
+        let dirty = r.dirty_scenes("D:/proj").await;
+        assert_eq!(dirty, vec!["res://a.tscn", "res://b.tscn"]);
+        r.clean_dirty("D:/proj", "res://a.tscn").await;
+        let dirty = r.dirty_scenes("D:/proj").await;
+        assert_eq!(dirty, vec!["res://b.tscn"]);
+        r.clean_dirty("D:/proj", "res://b.tscn").await;
+        assert!(r.dirty_scenes("D:/proj").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn dirty_tracking_ignores_empty_scene() {
+        let r = EditorRegistry::new();
+        r.mark_dirty("D:/proj", "").await;
+        assert!(r.dirty_scenes("D:/proj").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unexpected_close_marks_and_clears() {
+        let r = EditorRegistry::new();
+        assert!(r.unexpected_close("D:/proj").await.is_none());
+        r.mark_dirty("D:/proj", "res://a.tscn").await;
+        r.mark_unexpected_close("D:/proj").await;
+        let dirty = r.unexpected_close("D:/proj").await;
+        assert!(dirty.is_some());
+        assert_eq!(dirty.unwrap(), vec!["res://a.tscn"]);
+        // Tras el cierre inesperado, las dirty pasan al flag (no quedan activas).
+        assert!(r.dirty_scenes("D:/proj").await.is_empty());
+        r.clear_unexpected_close("D:/proj").await;
+        assert!(r.unexpected_close("D:/proj").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn graceful_close_flag_one_shot() {
+        let r = EditorRegistry::new();
+        assert!(!r.is_graceful_close("D:/proj").await);
+        r.mark_graceful_close("D:/proj").await;
+        assert!(r.is_graceful_close("D:/proj").await);
+        assert!(r.take_graceful_close("D:/proj").await);
+        assert!(!r.is_graceful_close("D:/proj").await);
     }
 }

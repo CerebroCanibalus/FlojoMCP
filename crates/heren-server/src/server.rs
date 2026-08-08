@@ -120,6 +120,28 @@ async fn forward(
     Ok(unwrap_result(&raw))
 }
 
+/// Reenvía una MUTACIÓN (tool que modifica el árbol del editor) y marca la
+/// escena como dirty. Rediseño persistencia 2026-08-07: el server recuerda
+/// qué escenas tienen cambios sin guardar → session/close hace flush y
+/// session/info las expone. scene/save limpia el dirty (ver `scene` tool).
+async fn forward_mutating(
+    registry: &EditorRegistry,
+    project_path: &str,
+    tool_name: &str,
+    args: Value,
+    scene_path: &str,
+) -> Result<Value, ToolError> {
+    let result = forward(registry, project_path, tool_name, args).await?;
+    // Marcar dirty solo si la mutación tuvo éxito (ok=true) y hay scene_path.
+    if !scene_path.is_empty() {
+        let ok = result.get("ok").and_then(|o| o.as_bool()).unwrap_or(false);
+        if ok {
+            registry.mark_dirty(project_path, scene_path).await;
+        }
+    }
+    Ok(result)
+}
+
 /// Desenvuelve la respuesta del plugin: content[0].text como JSON dict.
 fn unwrap_result(raw: &Value) -> Value {
     if let Some(content) = raw.get("content").and_then(|c| c.as_array()) {
@@ -198,6 +220,8 @@ async fn session(
             let live = registry.editor_plugin_version(&proj).await;
             let installed = crate::launcher::read_plugin_version(&proj);
             let stale = matches!((&live, &source), (Some(l), Some(s)) if l != s);
+            let dirty = registry.dirty_scenes(&proj).await;
+            let unexpected = registry.unexpected_close(&proj).await;
             Ok(json!({
                 "ok": true,
                 "project_path": proj,
@@ -211,12 +235,19 @@ async fn session(
                 } else {
                     ""
                 },
+                // Rediseño persistencia 2026-08-07:
+                "dirty_scenes": dirty,
+                "unexpected_close": unexpected.is_some(),
+                "unexpected_close_dirty": unexpected.unwrap_or_default(),
             }))
         }
         "open" => {
             // Auto-launch del editor (port de godot_launcher.py).
             let proj = resolve_project(project_path.as_deref())?;
             let port = ws_port();
+            // Rediseño persistencia: al reconectar, limpiar el flag de cierre
+            // inesperado (el agente ya fue avisado por el error de la tool).
+            registry.clear_unexpected_close(&proj).await;
             // Si hay un editor del proyecto YA conectado, se reutiliza; si hay
             // un proceso zombie sin conectar, launch_editor lo mata y relanza.
             let editor_connected = registry.has_editor(&proj).await;
@@ -226,6 +257,7 @@ async fn session(
                 godot_path.as_deref(),
                 editor_connected,
             );
+            let dirty = registry.dirty_scenes(&proj).await;
             Ok(json!({
                 "ok": true,
                 "project_path": proj,
@@ -235,6 +267,7 @@ async fn session(
                 "plugin_version_source": outcome.source_version,
                 "plugin_version_installed": outcome.installed_version,
                 "message": outcome.msg,
+                "dirty_scenes": dirty,
                 "note": "editor abierto/reutilizado — el plugin conecta al WS server automáticamente; si el plugin cambio en disco y el editor ya estaba conectado, ejecuta session/reopen para recargar el codigo nuevo",
             }))
         }
@@ -269,12 +302,33 @@ async fn session(
         }
         "close" => {
             let proj = resolve_project(project_path.as_deref())?;
+            // Rediseño persistencia 2026-08-07:
+            // 1. Flush: si hay escenas dirty, guardarlas ANTES de cerrar
+            //    (el editor sigue vivo — podemos pedir scene/save).
+            // 2. Marcar cierre GRACEFUL para que la desconexión WS que sigue
+            //    NO marque unexpected_close.
+            let dirty = registry.dirty_scenes(&proj).await;
+            let mut flushed: Vec<String> = Vec::new();
+            let mut failed: Vec<String> = Vec::new();
+            for scene in &dirty {
+                match forward(registry, &proj, "scene/save", json!({"scene_path": scene})).await {
+                    Ok(_) => {
+                        registry.clean_dirty(&proj, scene).await;
+                        flushed.push(scene.clone());
+                    }
+                    Err(_) => failed.push(scene.clone()),
+                }
+            }
             if kill_editor {
+                registry.mark_graceful_close(&proj).await;
                 let killed = crate::launcher::close_editor(&proj);
+                registry.take_graceful_close(&proj).await;
                 Ok(json!({
                     "ok": true,
                     "project_path": proj,
                     "closed_editor": killed,
+                    "flushed_scenes": flushed,
+                    "flush_failed": failed,
                 }))
             } else {
                 // Sin matar el editor: el plugin queda reconectando, listo para
@@ -283,6 +337,8 @@ async fn session(
                     "ok": true,
                     "project_path": proj,
                     "closed_editor": false,
+                    "flushed_scenes": flushed,
+                    "flush_failed": failed,
                     "message": "editor dejado vivo (reconecta solo)",
                 }))
             }
@@ -340,9 +396,9 @@ async fn scene(
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
     let explicit_path = scene_path.clone().map(|p| normalize_scene_path(&p)).unwrap_or_default();
-    let scene_path = scene_path.map(|p| normalize_scene_path(&p));
+    let scene_path = scene_path.as_deref().map(normalize_scene_path);
     let a = args(&[
-        ("scene_path", scene_path.map(Value::String)),
+        ("scene_path", scene_path.as_deref().map(|s| Value::String(s.to_string()))),
         ("output_path", output_path.map(|p| normalize_scene_path(&p)).map(Value::String)),
         ("root_type", root_type.map(Value::String)),
         ("root_name", root_name.map(Value::String)),
@@ -356,7 +412,41 @@ async fn scene(
         remember_scene_context(&proj, &explicit_path);
         a
     };
-    forward(registry, &proj, &format!("scene/{action}"), a).await
+    // Regla 1 (persistencia 2026-08-07): "Antes de destruir un árbol dirty →
+    // guardar". scene/open reemplaza la pestaña (y el árbol RAM del registry)
+    // por una recarga desde disco; si la escena tiene cambios sin guardar,
+    // flush ANTES para no perderlos.
+    if action == "open" {
+        if let Some(p) = scene_path.as_deref() {
+            let dirty = registry.dirty_scenes(&proj).await;
+            if dirty.iter().any(|d| d == p) {
+                let saved = forward(registry, &proj, "scene/save", json!({"scene_path": p})).await;
+                if let Ok(v) = &saved {
+                    if v.get("ok").and_then(|o| o.as_bool()).unwrap_or(false) {
+                        registry.clean_dirty(&proj, p).await;
+                    }
+                }
+            }
+        }
+    }
+    let result = forward(registry, &proj, &format!("scene/{action}"), a).await?;
+    match action.as_str() {
+        "save" => {
+            // Persistencia 2026-08-07: guardar limpia el dirty de esa escena.
+            if let Some(p) = scene_path.as_deref() {
+                if result.get("ok").and_then(|o| o.as_bool()).unwrap_or(false) {
+                    registry.clean_dirty(&proj, p).await;
+                }
+            }
+        }
+        "create" => {
+            // create escribe a disco (nunca queda dirty por sí mismo), pero
+            // el registro del SceneRegistry en el plugin marca el contexto.
+            remember_scene_context(&proj, &explicit_path);
+        }
+        _ => {}
+    }
+    Ok(result)
 }
 
 // ============================================================
@@ -385,10 +475,11 @@ async fn node(
 ) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
+    let scene_path = scene_path.as_deref().map(normalize_scene_path).unwrap_or_default();
     let a = apply_scene_context(
         &proj,
         args(&[
-            ("scene_path", scene_path.as_deref().map(normalize_scene_path).map(Value::String)),
+            ("scene_path", (!scene_path.is_empty()).then(|| Value::String(scene_path.clone()))),
             ("node_path", node_path.map(Value::String)),
             ("node_type", node_type.map(Value::String)),
             ("node_name", node_name.map(Value::String)),
@@ -402,7 +493,19 @@ async fn node(
             ("parent_path", parent_path.map(Value::String)),
         ]),
     );
-    forward(registry, &proj, &format!("node/{action}"), a).await
+    // Mutaciones node/* → marcar dirty (persistencia 2026-08-07).
+    // Las lecturas (get_prop/get_info/get_children/find) no mutan — se
+    // resuelven con forward normal (sin marcar dirty).
+    let mutating = matches!(
+        action.as_str(),
+        "add" | "instantiate" | "remove" | "set_prop" | "set_props" | "rename"
+            | "move" | "set_owner" | "reorder" | "array_append" | "array_remove" | "duplicate"
+    );
+    if mutating {
+        forward_mutating(registry, &proj, &format!("node/{action}"), a, &scene_path).await
+    } else {
+        forward(registry, &proj, &format!("node/{action}"), a).await
+    }
 }
 
 // ============================================================
@@ -666,10 +769,11 @@ async fn shader(
 ) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
+    let scene_path = scene_path.as_deref().map(normalize_scene_path).unwrap_or_default();
     let a = apply_scene_context(
         &proj,
         args(&[
-            ("scene_path", scene_path.as_deref().map(normalize_scene_path).map(Value::String)),
+            ("scene_path", (!scene_path.is_empty()).then(|| Value::String(scene_path.clone()))),
             ("shader_path", shader_path.map(Value::String)),
             ("shader_type", Some(json!(shader_type))),
             ("code", code.map(Value::String)),
@@ -681,7 +785,17 @@ async fn shader(
             ("value", value),
         ]),
     );
-    forward(registry, &proj, &format!("shader/{action}"), a).await
+    // Shader: las acciones que ESCRIBEN (create/edit/apply/material/uniform)
+    // marcan dirty; las de lectura (get/inspect/validate) no.
+    let mutating = matches!(
+        action.as_str(),
+        "create" | "edit" | "apply" | "material" | "uniform"
+    );
+    if mutating {
+        forward_mutating(registry, &proj, &format!("shader/{action}"), a, &scene_path).await
+    } else {
+        forward(registry, &proj, &format!("shader/{action}"), a).await
+    }
 }
 
 // ============================================================
@@ -767,10 +881,11 @@ async fn animation(
 ) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
+    let scene_path = scene_path.as_deref().map(normalize_scene_path).unwrap_or_default();
     let a = apply_scene_context(
         &proj,
         args(&[
-            ("scene_path", scene_path.as_deref().map(normalize_scene_path).map(Value::String)),
+            ("scene_path", (!scene_path.is_empty()).then(|| Value::String(scene_path.clone()))),
             ("parent_path", Some(json!(parent_path))),
             ("player_name", Some(json!(player_name))),
             ("player_path", player_path.map(Value::String)),
@@ -841,7 +956,21 @@ async fn animation(
             ("rest", Some(json!(rest))),
         ]),
     );
-    forward(registry, &proj, &format!("animation/{action}"), a).await
+    // Animación: las acciones de ESCRITURA marcan dirty (persistencia
+    // 2026-08-07); las de lectura (get_*/preview) no mutan el árbol.
+    let mutating = matches!(
+        action.as_str(),
+        "create_player" | "create" | "add_track" | "add_key" | "state_machine"
+            | "remove_track" | "remove_key" | "update_key" | "update_props" | "one_shot"
+            | "record" | "from_path" | "loop_pose" | "capture_pose" | "tree_activate"
+            | "tree_travel" | "tree_set_param" | "duplicate" | "delete" | "rename"
+            | "reverse" | "blend_pose" | "retarget" | "tween"
+    );
+    if mutating {
+        forward_mutating(registry, &proj, &format!("animation/{action}"), a, &scene_path).await
+    } else {
+        forward(registry, &proj, &format!("animation/{action}"), a).await
+    }
 }
 
 // ============================================================
@@ -954,10 +1083,11 @@ async fn tilemap(
 ) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
+    let scene_path = scene_path.as_deref().map(normalize_scene_path).unwrap_or_default();
     let a = apply_scene_context(
         &proj,
         args(&[
-            ("scene_path", scene_path.as_deref().map(normalize_scene_path).map(Value::String)),
+            ("scene_path", (!scene_path.is_empty()).then(|| Value::String(scene_path.clone()))),
             ("tileset_path", tileset_path.map(Value::String)),
             ("tilemap_path", tilemap_path.map(Value::String)),
             ("layer", Some(json!(layer))),
@@ -972,7 +1102,13 @@ async fn tilemap(
             ("pattern_name", Some(json!(pattern_name))),
         ]),
     );
-    forward(registry, &proj, &format!("tilemap/{action}"), a).await
+    // Tilemap: set_cell/terrain/pattern mutan el mapa (dirty); inspect_* no.
+    let mutating = matches!(action.as_str(), "set_cell" | "terrain" | "pattern");
+    if mutating {
+        forward_mutating(registry, &proj, &format!("tilemap/{action}"), a, &scene_path).await
+    } else {
+        forward(registry, &proj, &format!("tilemap/{action}"), a).await
+    }
 }
 
 // ============================================================
@@ -1036,10 +1172,11 @@ async fn signal(
 ) -> Result<Value, ToolError> {
     let proj = resolve_project(project_path.as_deref())?;
     let registry = EditorRegistry::global();
+    let scene_path = scene_path.as_deref().map(normalize_scene_path).unwrap_or_default();
     let a = apply_scene_context(
         &proj,
         args(&[
-            ("scene_path", scene_path.as_deref().map(normalize_scene_path).map(Value::String)),
+            ("scene_path", (!scene_path.is_empty()).then(|| Value::String(scene_path.clone()))),
             ("from_node", from_node.map(Value::String)),
             ("to_node", to_node.map(Value::String)),
             ("signal_name", signal_name.map(Value::String)),
@@ -1048,7 +1185,13 @@ async fn signal(
             ("script_path", script_path.map(Value::String)),
         ]),
     );
-    forward(registry, &proj, &format!("signal/{action}"), a).await
+    // Señales: connect/disconnect/set_script mutan el árbol (dirty); list no.
+    let mutating = matches!(action.as_str(), "connect" | "disconnect" | "set_script");
+    if mutating {
+        forward_mutating(registry, &proj, &format!("signal/{action}"), a, &scene_path).await
+    } else {
+        forward(registry, &proj, &format!("signal/{action}"), a).await
+    }
 }
 
 // ============================================================

@@ -114,6 +114,16 @@ async fn handle_connection(stream: TcpStream, peer: SocketAddr) -> Result<(), St
         let key = normalize_project_path(&path);
         registry.unregister(&key).await;
         info!(peer = %peer, project_path = %key, "editor disconnected");
+        // Rediseño persistencia 2026-08-07: si el editor se cerró sin pasar
+        // por session/close, es un cierre INESPERADO (interrumpe el trabajo).
+        // Marcamos el flag → las tools del proyecto fallan con error claro
+        // hasta que el agente haga session/open (fail-fast, nunca silencio).
+        // session/close llama clear_unexpected_close ANTES de cerrar el editor,
+        // así un cierre normal NO marca el flag.
+        if !registry.is_graceful_close(&key).await {
+            registry.mark_unexpected_close(&key).await;
+            warn!(project_path = %key, "editor closed WITHOUT session/close — unexpected_close marked");
+        }
     }
     sink_task.abort();
     Ok(())
