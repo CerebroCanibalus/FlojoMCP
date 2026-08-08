@@ -181,11 +181,18 @@ impl EditorRegistry {
 
     /// Marca el cierre INESPERADO del editor (WS cayó sin session/close).
     /// Guarda las dirty que quedaban para el diagnóstico del agente.
+    ///
+    /// Fix 2026-08-07: SOLO marca si hay escenas sucias (trabajo que se
+    /// perdería). Un cierre con 0 dirty es una desconexión benigna: no hay
+    /// nada que proteger → las tools fallan con el error normal
+    /// "no editor connected" hasta `session/open`, sin fail-fast duro.
     pub async fn mark_unexpected_close(&self, project_path: &str) {
         let key = normalize_project_path(project_path);
         let mut state = self.state.lock().await;
         let dirty = state.dirty.remove(&key).unwrap_or_default();
-        state.unexpected_close.insert(key, dirty);
+        if !dirty.is_empty() {
+            state.unexpected_close.insert(key, dirty);
+        }
     }
 
     /// ¿El editor se cerró inesperadamente (requiere session/open)?
@@ -409,6 +416,24 @@ mod tests {
         assert!(r.dirty_scenes("D:/proj").await.is_empty());
         r.clear_unexpected_close("D:/proj").await;
         assert!(r.unexpected_close("D:/proj").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn unexpected_close_without_dirty_is_benign() {
+        let r = EditorRegistry::new();
+        // Cierre sin escenas sucias = desconexión benigna: NO marca el flag
+        // fail-fast (nada que perder → session/open reconecta normal, las
+        // tools solo dan "no editor connected").
+        r.mark_unexpected_close("D:/proj").await;
+        assert!(r.unexpected_close("D:/proj").await.is_none());
+        // Con dirty sí marca (hay trabajo sin guardar que se perdería).
+        r.mark_dirty("D:/proj", "res://a.tscn").await;
+        r.mark_unexpected_close("D:/proj").await;
+        assert!(r.unexpected_close("D:/proj").await.is_some());
+        assert_eq!(
+            r.unexpected_close("D:/proj").await.unwrap(),
+            vec!["res://a.tscn"]
+        );
     }
 
     #[tokio::test]

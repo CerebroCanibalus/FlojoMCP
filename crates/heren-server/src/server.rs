@@ -276,13 +276,34 @@ async fn session(
             // Usado tras settings read-at-startup que devuelven
             // restart_required: true, o para recargar el plugin actualizado.
             // Reusa el contexto del proyecto — el agente NO repite project_path.
+            //
+            // Fix 2026-08-07: reopen es un reinicio DELIBERADO del editor —
+            // igual que session/close: flush dirty ANTES del kill y marcar
+            // GRACEFUL para que la desconexión WS que sigue NO marque
+            // unexpected_close. Tras relanzar, limpiar cualquier flag previo
+            // (el editor nuevo conecta limpio).
             let proj = resolve_project(project_path.as_deref())?;
             let port = ws_port();
+            let dirty = registry.dirty_scenes(&proj).await;
+            let mut flushed: Vec<String> = Vec::new();
+            let mut failed: Vec<String> = Vec::new();
+            for scene in &dirty {
+                match forward(registry, &proj, "scene/save", json!({"scene_path": scene})).await {
+                    Ok(_) => {
+                        registry.clean_dirty(&proj, scene).await;
+                        flushed.push(scene.clone());
+                    }
+                    Err(_) => failed.push(scene.clone()),
+                }
+            }
+            registry.mark_graceful_close(&proj).await;
             let killed = crate::launcher::close_editor(&proj);
+            registry.take_graceful_close(&proj).await;
             if killed {
                 // esperar a que libere el lock
                 std::thread::sleep(std::time::Duration::from_millis(1500));
             }
+            registry.clear_unexpected_close(&proj).await;
             let outcome = crate::launcher::launch_editor(
                 &proj,
                 port,
@@ -297,6 +318,8 @@ async fn session(
                 "plugin_changed": outcome.plugin_changed,
                 "plugin_version_source": outcome.source_version,
                 "plugin_version_installed": outcome.installed_version,
+                "flushed_scenes": flushed,
+                "flush_failed": failed,
                 "message": outcome.msg,
             }))
         }
