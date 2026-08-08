@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 authors = ["FlojoMCP Contributors"]
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/tu-org/flojo-mcp"
+repository = "https://github.com/CerebroCanibalus/FlojoMCP"
 rust-version = "1.85"
 
 [workspace.dependencies]
@@ -30,6 +30,6 @@ quote = "1"
 syn = { version = "2", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
-flojo-macros = { path = "crates/flojo-macros" }
-flojo-mcp = { path = "crates/flojo-mcp" }
-flojo-session = { path = "crates/flojo-session" }
+flojo-macros = { path = "crates/flojo-macros", version = "0.1.0" }
+flojo-mcp = { path = "crates/flojo-mcp", version = "0.1.0" }
+flojo-session = { path = "crates/flojo-session", version = "0.1.0" }
