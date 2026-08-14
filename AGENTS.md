@@ -64,6 +64,59 @@ inválidos cierran la conexión (el `Transport` de rmcp no admite errores en el 
 | `text_content(text)` | `CallToolResult` con bloque texto |
 | `content_result(blocks)` | `CallToolResult` multi-bloque |
 
+### Tipos semánticos con schemas descriptivos
+
+`crates/flojo-mcp/src/types.rs`:
+
+**Problema resuelto**: `Option<serde_json::Value>` genera schema vacío `{}` sin descripción.
+Los clientes MCP (OpenCode, APIs de modelos) no pueden validar ni guiar al usuario sobre
+qué tipo de datos espera el parámetro.
+
+**Solución**: Tipos wrapper con `#[schemars(description = "...")]` que generan schemas
+descriptivos automáticos. Todos están en el `prelude`.
+
+| Tipo | Descripción | Uso |
+|------|-------------|-----|
+| `GodotVariant` | Cualquier valor (dict, array, string, number, bool, Vector2/3, Color, Transform, etc.) | Parámetros que aceptan múltiples tipos |
+| `GodotDict` | Dictionary `{key: value}` donde key es string | Propiedades de nodos, configuraciones |
+| `GodotArray` | Lista ordenada de valores Variant | Listas de nodos, coordenadas múltiples |
+| `Vector2` | Vector 2D (x, y) | Posiciones, tamaños, velocidades 2D |
+| `Vector3` | Vector 3D (x, y, z) | Posiciones, tamaños, velocidades 3D |
+| `Vector2i` | Vector 2D entero | Coordenadas de tile, índices de grid |
+| `Vector3i` | Vector 3D entero | Coordenadas de voxel, índices de grid 3D |
+| `Color` | RGBA [0, 1] | Colores de nodos, materiales, shaders |
+| `Rect2` | Rectángulo 2D (position, size) | Bounding boxes, áreas, regiones |
+| `Rect2i` | Rectángulo 2D entero | Regiones de textura, tilemaps |
+| `Transform2D` | Matriz 3x2 (origin, x_axis, y_axis) | Transformación 2D |
+| `Transform3D` | Matriz 4x3 (origin, basis) | Transformación 3D |
+| `Basis` | Tres vectores (x, y, z) | Rotación + escala 3D |
+| `Quaternion` | (x, y, z, w) donde w es escalar | Rotaciones 3D sin gimbal lock |
+| `Plane` | Normal + distancia | Colisiones, raycast, geometría |
+| `AABB` | Position + size | Bounding box 3D alineada a ejes |
+
+**Ejemplo de uso**:
+
+```rust
+use flojo_mcp::prelude::*;
+use flojo_mcp::types::{GodotDict, Vector2};
+
+#[tool(description = "Add a node")]
+async fn node_add(
+    node_type: String,
+    properties: Option<GodotDict>,  // schema: "Dictionary: {key: value} pairs..."
+    position: Option<Vector2>,      // schema: "2D vector (x, y) for positions..."
+) -> Result<serde_json::Value, ToolError> {
+    // ...
+    Ok(serde_json::json!({"ok": true}))
+}
+```
+
+**Conversión**: Todos los tipos implementan `From<T>` y `Into<T>` para interoperar
+con `serde_json::Value`, `HashMap`, `Vec`, etc.
+
+**Tests**: 8 tests unitarios verifican que cada tipo genera schema con `description`
+apropiada. Ejecutar: `cargo test --package flojo-mcp --lib types`.
+
 ### Paginación y truncación
 
 `crates/flojo-mcp/src/pagination.rs`:
@@ -141,6 +194,7 @@ inválidos cierran la conexión (el `Transport` de rmcp no admite errores en el 
 - [x] Helpers de contenido (`image_content`, `text_content`)
 - [x] Truncación/paginación (`truncate_json`, `PageableResult`, `summarize_tree`)
 - [x] Hooks de tool call + estimación de tokens (`ToolHooks`, `estimate_tokens`)
+- [x] Tipos semánticos con schemas descriptivos (`GodotVariant`, `Vector2`, `Color`, etc.)
 - [ ] Benchmarks comparativos con FastMCP
 - [ ] Validación de argumentos contra schema JSON
 - [ ] Progress / cancellation en tool calls
@@ -264,3 +318,18 @@ bloqueado buscando `\r\n\r\n` que nunca llega → timeout. Ver §Transportes.
 Si el server escribe logs de tracing a stderr y el cliente no drena el pipe, se llena
 (64KB en Windows) y el server se bloquea → timeout. Un MCP server debe loguear a archivo
 (env var) o callar; stderr solo para errores críticos y escasos.
+
+### ⚠️ `Option<serde_json::Value>` genera schema vacío `{}`
+
+**Problema**: `schemars` genera schema `{}` para `serde_json::Value` porque puede ser
+cualquier cosa (string, number, bool, array, object, null). Esto resulta en propiedades
+sin `type` ni `description` en el schema JSON, lo que impide que los clientes MCP
+(OpenCode, APIs de modelos) validen o guíen al usuario.
+
+**Solución**: Usar tipos semánticos de `flojo_mcp::types`:
+- `GodotVariant` en lugar de `serde_json::Value` → schema con descripción "Godot Variant: any value..."
+- `GodotDict` en lugar de `HashMap<String, Value>` → schema con descripción "Dictionary: {key: value} pairs..."
+- `Vector2`, `Vector3`, `Color`, etc. → schemas descriptivos automáticos
+
+**Regla**: Para parámetros de tools que aceptan datos dinámicos, usar los tipos semánticos
+del prelude en lugar de `serde_json::Value` directo. Ver §Tipos semánticos con schemas descriptivos.
