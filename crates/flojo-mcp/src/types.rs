@@ -68,6 +68,12 @@ impl From<GodotDict> for HashMap<String, serde_json::Value> {
     }
 }
 
+impl From<GodotDict> for serde_json::Value {
+    fn from(v: GodotDict) -> Self {
+        serde_json::to_value(v.0).unwrap_or(serde_json::Value::Object(serde_json::Map::new()))
+    }
+}
+
 /// Array: lista ordenada de valores Variant.
 ///
 /// Úsalo para listas de nodos, coordenadas múltiples, o colecciones heterogéneas.
@@ -84,6 +90,12 @@ impl From<Vec<serde_json::Value>> for GodotArray {
 impl From<GodotArray> for Vec<serde_json::Value> {
     fn from(v: GodotArray) -> Self {
         v.0
+    }
+}
+
+impl From<GodotArray> for serde_json::Value {
+    fn from(v: GodotArray) -> Self {
+        serde_json::to_value(v.0).unwrap_or(serde_json::Value::Array(vec![]))
     }
 }
 
