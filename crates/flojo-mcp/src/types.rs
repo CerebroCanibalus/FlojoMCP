@@ -6,7 +6,11 @@
 //!
 //! # Ejemplo
 //!
-//! ```rust
+//! ```rust,ignore
+//! // `ignore`: la macro `#[tool]` genera `crate::serde` cuando se expande dentro
+//! // de la propia crate flojo-mcp, así que este ejemplo sólo compila como lo
+//! // hace un consumidor real (fuera de esta crate). El comportamiento de la macro
+//! // está cubierto por los tests de `tester`.
 //! use flojo_mcp::prelude::*;
 //! use flojo_mcp::types::{GodotDict, Vector2};
 //!
@@ -34,7 +38,9 @@ use std::collections::HashMap;
 /// Equivalente a `serde_json::Value` pero con schema descriptivo.
 /// Úsalo cuando el parámetro acepta múltiples tipos de datos.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
-#[schemars(description = "Godot Variant: any value (dict, array, string, number, bool, Vector2/3, Color, Transform, etc.)")]
+#[schemars(
+    description = "Godot Variant: any value (dict, array, string, number, bool, Vector2/3, Color, Transform, etc.)"
+)]
 pub struct GodotVariant(pub serde_json::Value);
 
 impl From<serde_json::Value> for GodotVariant {
@@ -53,7 +59,9 @@ impl From<GodotVariant> for serde_json::Value {
 ///
 /// Úsalo para propiedades de nodos, configuraciones, o cualquier estructura clave-valor.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
-#[schemars(description = "Dictionary: {key: value} pairs where key is string and value is any Variant")]
+#[schemars(
+    description = "Dictionary: {key: value} pairs where key is string and value is any Variant"
+)]
 pub struct GodotDict(pub HashMap<String, serde_json::Value>);
 
 impl From<HashMap<String, serde_json::Value>> for GodotDict {
@@ -358,7 +366,12 @@ mod tests {
     fn transform3d_has_description() {
         let schema = schema_for!(Transform3D);
         let json = serde_json::to_value(&schema).unwrap();
-        assert!(json["description"].as_str().unwrap().contains("3D transformation"));
+        assert!(
+            json["description"]
+                .as_str()
+                .unwrap()
+                .contains("3D transformation")
+        );
     }
 
     #[test]

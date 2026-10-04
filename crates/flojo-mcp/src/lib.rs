@@ -61,20 +61,29 @@ pub mod prelude {
         FlojoTool, ToolRegistration, content_result, image_content, text_content,
     };
     pub use crate::types::{
-        // Variant types
-        GodotVariant, GodotDict, GodotArray,
-        // Vectors
-        Vector2, Vector3, Vector2i, Vector3i,
-        // Color
-        Color,
-        // Rectangles
-        Rect2, Rect2i,
-        // Transforms
-        Transform2D, Transform3D, Basis,
-        // Quaternion & Plane
-        Quaternion, Plane,
         // Bounding boxes
         AABB,
+        Basis,
+        // Color
+        Color,
+        GodotArray,
+        GodotDict,
+        // Variant types
+        GodotVariant,
+        Plane,
+        // Quaternion & Plane
+        Quaternion,
+        // Rectangles
+        Rect2,
+        Rect2i,
+        // Transforms
+        Transform2D,
+        Transform3D,
+        // Vectors
+        Vector2,
+        Vector2i,
+        Vector3,
+        Vector3i,
     };
     #[cfg(feature = "ws-server")]
     pub use crate::ws::{WsError, flojo_run_ws, flojo_run_ws_with_shutdown};
