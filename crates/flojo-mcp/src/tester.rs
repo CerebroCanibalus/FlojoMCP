@@ -187,6 +187,22 @@ mod tests {
         Ok(format!("Hello, {name}!"))
     }
 
+    #[tool(
+        description = "Annotate this tool for the host",
+        read_only_hint = true,
+        destructive_hint = false,
+        idempotent_hint = true,
+        open_world_hint = true
+    )]
+    async fn annotated(query: String) -> Result<String, ToolError> {
+        Ok(query)
+    }
+
+    #[tool(description = "A tool that declares no hints")]
+    async fn bare() -> Result<(), ToolError> {
+        Ok(())
+    }
+
     #[resource(uri = "data://users/{id}", name = "User profile")]
     async fn user_profile(uri: String) -> Result<ReadResourceResult, ToolError> {
         let id = uri.strip_prefix("data://users/").unwrap_or(&uri);
@@ -215,6 +231,46 @@ mod tests {
         assert!(names.contains(&"add".to_string()));
         assert!(names.contains(&"increment".to_string()));
         assert!(names.contains(&"greet".to_string()));
+    }
+
+    #[tokio::test]
+    async fn tool_annotations_reach_the_host() {
+        let tester = FlojoTester::new(TestServer::new());
+        let tools = tester.list_tools().await.unwrap();
+
+        let annotated = tools
+            .iter()
+            .find(|tool| tool.name == "annotated")
+            .expect("annotated tool must be listed");
+        let annotations = annotated.annotations.as_ref().expect("annotations");
+        assert_eq!(annotations.read_only_hint, Some(true));
+        assert_eq!(annotations.destructive_hint, Some(false));
+        assert_eq!(annotations.idempotent_hint, Some(true));
+        assert_eq!(annotations.open_world_hint, Some(true));
+    }
+
+    #[tokio::test]
+    async fn tools_without_hints_keep_the_previous_payload() {
+        let tester = FlojoTester::new(TestServer::new());
+        let tools = tester.list_tools().await.unwrap();
+
+        let bare = tools
+            .iter()
+            .find(|tool| tool.name == "bare")
+            .expect("bare tool must be listed");
+        assert!(
+            bare.annotations.is_none(),
+            "declared tools must stay byte-compatible when they declare no hints"
+        );
+
+        let add = tools
+            .iter()
+            .find(|tool| tool.name == "add")
+            .expect("add tool must be listed");
+        assert!(
+            add.annotations.is_none(),
+            "existing tools must keep their shape without an annotations key"
+        );
     }
 
     #[tokio::test]

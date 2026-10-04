@@ -29,23 +29,37 @@ fn is_context_path(ty: &Type) -> bool {
 struct ToolArgs {
     name: Option<syn::LitStr>,
     description: Option<syn::LitStr>,
+    read_only_hint: Option<syn::LitBool>,
+    destructive_hint: Option<syn::LitBool>,
+    idempotent_hint: Option<syn::LitBool>,
+    open_world_hint: Option<syn::LitBool>,
 }
 
 impl syn::parse::Parse for ToolArgs {
     fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
-        let mut name = None;
-        let mut description = None;
+        let mut args = ToolArgs {
+            name: None,
+            description: None,
+            read_only_hint: None,
+            destructive_hint: None,
+            idempotent_hint: None,
+            open_world_hint: None,
+        };
 
         while !input.is_empty() {
             let ident: syn::Ident = input.parse()?;
             input.parse::<syn::Token![=]>()?;
             match ident.to_string().as_str() {
-                "name" => name = Some(input.parse()?),
-                "description" => description = Some(input.parse()?),
+                "name" => args.name = Some(input.parse()?),
+                "description" => args.description = Some(input.parse()?),
+                "read_only_hint" => args.read_only_hint = Some(input.parse()?),
+                "destructive_hint" => args.destructive_hint = Some(input.parse()?),
+                "idempotent_hint" => args.idempotent_hint = Some(input.parse()?),
+                "open_world_hint" => args.open_world_hint = Some(input.parse()?),
                 _ => {
                     return Err(syn::Error::new_spanned(
                         ident,
-                        "unknown attribute; expected `name` or `description`",
+                        "unknown attribute; expected `name`, `description`, `read_only_hint`, `destructive_hint`, `idempotent_hint` or `open_world_hint`",
                     ));
                 }
             }
@@ -54,7 +68,7 @@ impl syn::parse::Parse for ToolArgs {
             }
         }
 
-        Ok(Self { name, description })
+        Ok(args)
     }
 }
 
@@ -85,6 +99,22 @@ pub fn tool_macro(args: TokenStream, input: TokenStream) -> TokenStream {
         }
         None => quote! { None },
     };
+
+    // Collect declared hints first; the tokens are assembled once the flojo
+    // crate identifier is known.
+    let mut annotation_calls = Vec::new();
+    if let Some(value) = args.read_only_hint {
+        annotation_calls.push(quote! { annotations = annotations.read_only(#value); });
+    }
+    if let Some(value) = args.destructive_hint {
+        annotation_calls.push(quote! { annotations = annotations.destructive(#value); });
+    }
+    if let Some(value) = args.idempotent_hint {
+        annotation_calls.push(quote! { annotations = annotations.idempotent(#value); });
+    }
+    if let Some(value) = args.open_world_hint {
+        annotation_calls.push(quote! { annotations = annotations.open_world(#value); });
+    }
 
     let mut field_names = Vec::new();
     let mut field_types = Vec::new();
@@ -129,6 +159,19 @@ pub fn tool_macro(args: TokenStream, input: TokenStream) -> TokenStream {
     let serde_crate = format!("{flojo_name}::serde");
     let schemars_crate = format!("{flojo_name}::schemars");
 
+    // Tools that declare no hints keep the previous payload shape.
+    let annotations_tokens = if annotation_calls.is_empty() {
+        quote! { None }
+    } else {
+        quote! {
+            {
+                let mut annotations = #flojo::rmcp::model::ToolAnnotations::new();
+                #(#annotation_calls)*
+                Some(annotations)
+            }
+        }
+    };
+
     let expanded = quote! {
         #func
 
@@ -152,6 +195,10 @@ pub fn tool_macro(args: TokenStream, input: TokenStream) -> TokenStream {
 
             fn description(&self) -> Option<&'static str> {
                 #description_tokens
+            }
+
+            fn annotations(&self) -> Option<#flojo::rmcp::model::ToolAnnotations> {
+                #annotations_tokens
             }
 
             fn input_schema(&self) -> #flojo::rmcp::model::JsonObject {

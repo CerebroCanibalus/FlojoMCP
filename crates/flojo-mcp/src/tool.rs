@@ -1,7 +1,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use rmcp::model::{CallToolResult, Content, ErrorData, JsonObject, Tool};
+use rmcp::model::{CallToolResult, Content, ErrorData, JsonObject, Tool, ToolAnnotations};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -15,6 +15,18 @@ pub trait FlojoTool: Send + Sync + 'static {
     fn name(&self) -> &'static str;
     fn description(&self) -> Option<&'static str>;
     fn input_schema(&self) -> JsonObject;
+
+    /// Host-facing annotations (`readOnlyHint`, `destructiveHint`,
+    /// `idempotentHint`, `openWorldHint`).
+    ///
+    /// Defaults to `None`, which keeps every existing tool byte-compatible in
+    /// its `tools/list` payload. The `#[tool]` macro fills this in when at
+    /// least one hint is declared, so hosts can warn the user before invoking
+    /// a mutating tool instead of guessing from the description.
+    fn annotations(&self) -> Option<ToolAnnotations> {
+        None
+    }
+
     fn call(&self, args: Value, ctx: Context) -> FlojoToolFuture;
 }
 
@@ -74,12 +86,40 @@ pub fn collect_tool_infos() -> Vec<Tool> {
                 Value::Object(o) => o,
                 _ => JsonObject::new(),
             };
-            Tool::new(tool.name(), tool.description().unwrap_or(""), schema)
+            let info = Tool::new(tool.name(), tool.description().unwrap_or_default(), schema);
+            match tool.annotations() {
+                Some(annotations) => info.with_annotations(annotations),
+                None => info,
+            }
         })
         .collect()
 }
 
 pub fn value_to_result(value: Value) -> Result<CallToolResult, ErrorData> {
+    // Auto-detect image content: si el resultado contiene `__image_base64`,
+    // construir CallToolResult con Content::image() real (MCP image_content)
+    // en vez de envolver como JSON text. Los clientes MCP (OpenCode, APIs)
+    // muestran la imagen inline en vez de un blob de base64 ilegible.
+    if let Some(obj) = value.as_object() {
+        if let Some(b64) = obj.get("__image_base64").and_then(|b| b.as_str()) {
+            let mime = obj
+                .get("__image_format")
+                .and_then(|f| f.as_str())
+                .unwrap_or("image/png");
+            // Metadata como text, imagen como image block — mixed content.
+            let mut metadata = obj.clone();
+            metadata.remove("__image_base64");
+            metadata.remove("__image_format");
+            let mut content = vec![];
+            if !metadata.is_empty() {
+                if let Ok(text) = serde_json::to_string_pretty(&Value::Object(metadata)) {
+                    content.push(Content::text(text));
+                }
+            }
+            content.push(Content::image(b64.to_string(), mime.to_string()));
+            return Ok(CallToolResult::success(content));
+        }
+    }
     let text = match serde_json::to_string_pretty(&value) {
         Ok(s) => s,
         Err(e) => {
