@@ -120,15 +120,33 @@ pub fn value_to_result(value: Value) -> Result<CallToolResult, ErrorData> {
             return Ok(CallToolResult::success(content));
         }
     }
-    let text = match serde_json::to_string_pretty(&value) {
-        Ok(s) => s,
-        Err(e) => {
-            return Err(
-                ToolError::internal(format!("failed to serialize result: {e}")).to_error_data(),
-            );
-        }
+    // A tool that returns an object can say what happened in a `summary` field. The model
+    // reads that line; the rest of the object travels as structured content, so a client can
+    // read the numbers without parsing prose.
+    let summary = value
+        .get("summary")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    let text = match &summary {
+        Some(summary) => summary.clone(),
+        None => match serde_json::to_string_pretty(&value) {
+            Ok(s) => s,
+            Err(e) => {
+                return Err(
+                    ToolError::internal(format!("failed to serialize result: {e}")).to_error_data(),
+                );
+            }
+        },
     };
-    Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+
+    let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
+    // The structured content is the data itself. MCP defines it for exactly this: a result
+    // that is data rather than prose.
+    if value.is_object() || value.is_array() {
+        result.structured_content = Some(value);
+    }
+    Ok(result)
 }
 
 /// Build a `CallToolResult` carrying a base64-encoded image.
@@ -165,6 +183,40 @@ mod tests {
         let value = serde_json::json!({"answer": 42});
         let result = value_to_result(value).unwrap();
         assert_eq!(result.content.len(), 1);
+    }
+
+    #[test]
+    fn an_object_result_travels_as_structured_content() {
+        // The data goes in `structuredContent`, which is what the MCP spec defines for a
+        // result that is data rather than prose.
+        let value = serde_json::json!({"answer": 42, "unit": "mm"});
+        let result = value_to_result(value).unwrap();
+        let structured = result.structured_content.expect("structured content");
+        assert_eq!(structured["answer"], 42);
+        assert_eq!(structured["unit"], "mm");
+    }
+
+    #[test]
+    fn a_summary_field_becomes_the_text_the_model_reads() {
+        // The summary is one line; the whole object still travels as structured content, so
+        // nothing is lost and nothing is repeated.
+        let value = serde_json::json!({
+            "summary": "moved 'head' to (0,40,0)",
+            "position": [0, 40, 0]
+        });
+        let result = value_to_result(value).unwrap();
+        let text = result.content[0].as_text().expect("text content");
+        assert_eq!(text.text, "moved 'head' to (0,40,0)");
+        let structured = result.structured_content.expect("structured content");
+        assert_eq!(structured["position"][1], 40);
+    }
+
+    #[test]
+    fn a_result_without_a_summary_keeps_the_pretty_json_as_text() {
+        let value = serde_json::json!({"answer": 42});
+        let result = value_to_result(value).unwrap();
+        let text = result.content[0].as_text().expect("text content");
+        assert!(text.text.contains("42"), "{}", text.text);
     }
 
     #[test]
