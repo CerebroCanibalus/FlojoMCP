@@ -131,6 +131,20 @@ pub fn flojo_mcp(args: TokenStream, input: TokenStream) -> TokenStream {
         .iter()
         .map(|_| quote! { ::core::default::Default::default() })
         .collect();
+    let _ = &defaults;
+
+    // `Default` only makes sense for a unit struct: a server with state cannot invent it.
+    let default_impl = if fields.is_empty() {
+        quote! {
+            impl Default for #struct_name {
+                fn default() -> Self {
+                    Self::new()
+                }
+            }
+        }
+    } else {
+        quote! {}
+    };
 
     let expanded = quote! {
         #[derive(Clone)]
@@ -154,11 +168,7 @@ pub fn flojo_mcp(args: TokenStream, input: TokenStream) -> TokenStream {
             }
         }
 
-        impl Default for #struct_name {
-            fn default() -> Self {
-                Self::new(#(#defaults),*)
-            }
-        }
+        #default_impl
 
         impl #flojo::FlojoServer for #struct_name {
             fn name() -> &'static str {
