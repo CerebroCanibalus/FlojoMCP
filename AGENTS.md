@@ -253,6 +253,40 @@ async fn main() {
 
 `Session::load`, `set`, `get`, `remove`, `save`. Es `Clone` y thread-safe.
 
+## Publicación en crates.io
+
+Los crates se publican **en este orden**, porque cada uno depende de los anteriores y
+crates.io exige que la dependencia ya exista:
+
+```
+1. flojo-macros     (no depende de nada del proyecto)
+2. flojo-session    (no depende de nada del proyecto)
+3. flojo-mcp        (depende de flojo-macros y flojo-session)
+4. flojo-cli        (depende de flojo-mcp)
+```
+
+```powershell
+cargo login
+cargo publish -p flojo-macros
+# esperar a que crates.io indexe el crate (unos minutos)
+cargo publish -p flojo-session
+# esperar de nuevo
+cargo publish -p flojo-mcp
+cargo publish -p flojo-cli
+```
+
+**Comprobación previa sin subir nada:**
+
+```powershell
+cargo publish --dry-run -p flojo-macros
+```
+
+Metadatos que ya llevan los crates: `description`, `readme` (el README de la raiz),
+`homepage`, `documentation`, `keywords` y `categories`.
+
+Al publicar hay que subir el **número de versión**: `0.1.0` ya está ocupado. La regla es
+subir la version del workspace y publicarla; `cargo publish` lo avisa si el número ya existe.
+
 ## Workflow de publicación en MCPize
 
 Para preparar un servidor FlojoMCP para MCPize:
