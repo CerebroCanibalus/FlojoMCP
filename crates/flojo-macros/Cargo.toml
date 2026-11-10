@@ -7,6 +7,11 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 description = "Procedural macros for FlojoMCP"
+readme = "../../README.md"
+homepage = "https://github.com/CerebroCanibalus/FlojoMCP"
+documentation = "https://docs.rs/flojo-macros"
+keywords = ["mcp", "macros", "procedural-macro"]
+categories = ["development-tools", "api-bindings"]
 
 [lib]
 proc-macro = true

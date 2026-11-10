@@ -7,6 +7,11 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 description = "High-level ergonomic framework for building MCP servers in Rust"
+readme = "../../README.md"
+homepage = "https://github.com/CerebroCanibalus/FlojoMCP"
+documentation = "https://docs.rs/flojo-mcp"
+keywords = ["mcp", "model-context-protocol", "llm", "agent", "ai"]
+categories = ["api-bindings", "development-tools", "asynchronous"]
 
 [dependencies]
 rmcp = { workspace = true }

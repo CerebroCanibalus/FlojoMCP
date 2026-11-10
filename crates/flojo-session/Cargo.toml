@@ -7,6 +7,11 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 description = "Opt-in persistent session storage for FlojoMCP servers"
+readme = "../../README.md"
+homepage = "https://github.com/CerebroCanibalus/FlojoMCP"
+documentation = "https://docs.rs/flojo-session"
+keywords = ["mcp", "session", "persistence"]
+categories = ["api-bindings", "asynchronous"]
 
 [dependencies]
 tokio = { workspace = true }
