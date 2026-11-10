@@ -339,4 +339,40 @@ mod tests {
             .unwrap();
         assert_eq!(second, 5);
     }
+
+    /// A server that owns domain state, the common case for a real one.
+    #[flojo_mcp(name = "stateful-server", version = "1.0.0")]
+    struct StatefulServer {
+        counter: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[tool(description = "Add to the counter the server owns")]
+    async fn add_to_counter(ctx: &Context, amount: i32) -> Result<i32, ToolError> {
+        // The tool reaches the state the server owns through the context.
+        let counter = ctx
+            .typed::<std::sync::Arc<std::sync::atomic::AtomicUsize>>()
+            .ok_or_else(|| ToolError::internal("the server did not publish its state"))?;
+        let previous = counter.fetch_add(amount as usize, std::sync::atomic::Ordering::SeqCst);
+        Ok((previous + amount as usize) as i32)
+    }
+
+    #[tokio::test]
+    async fn a_tool_can_reach_the_state_the_server_owns() {
+        let counter = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(10));
+        let server = StatefulServer::new(counter.clone());
+        let tester = FlojoTester::new(server);
+        let result: i32 = tester
+            .call_typed("add_to_counter", json!({"amount": 5}))
+            .await
+            .unwrap();
+        assert_eq!(result, 15);
+        // The state is shared: the second call sees the first one's effect.
+        let again: i32 = tester
+            .call_typed("add_to_counter", json!({"amount": 5}))
+            .await
+            .unwrap();
+        assert_eq!(again, 20);
+        // And the server itself holds the same state.
+        assert_eq!(counter.load(std::sync::atomic::Ordering::SeqCst), 20);
+    }
 }

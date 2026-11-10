@@ -1,3 +1,4 @@
+use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -63,6 +64,40 @@ impl State {
     }
 }
 
+/// Typed state shared across all handlers.
+///
+/// The JSON `State` is fine for data that has to be persisted or inspected, but a server that
+/// owns domain state (a scene, a database handle, a renderer) does not want to round trip
+/// through JSON on every call. This holds values of any type, keyed by their type, so a tool
+/// can reach the state the server owns.
+#[derive(Debug, Clone, Default)]
+pub struct TypedState {
+    inner: Arc<std::sync::RwLock<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>>,
+}
+
+impl TypedState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Stores a value, replacing any previous value of the same type.
+    pub fn insert<T: Any + Send + Sync>(&self, value: T) {
+        let id = TypeId::of::<T>();
+        if let Ok(mut guard) = self.inner.write() {
+            guard.insert(id, Arc::new(value));
+        }
+    }
+
+    /// Reads the value of the given type, if the server stored one.
+    pub fn get<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        let id = TypeId::of::<T>();
+        let guard = self.inner.read().ok()?;
+        guard
+            .get(&id)
+            .and_then(|value| Arc::clone(value).downcast::<T>().ok())
+    }
+}
+
 /// Per-request metadata extracted from the MCP request context.
 #[derive(Debug, Clone, Default)]
 pub struct RequestInfo {
@@ -96,6 +131,7 @@ pub struct Context {
     #[cfg(feature = "session")]
     session: Option<Session>,
     state: State,
+    typed: TypedState,
     request: RequestInfo,
     progress: Option<crate::progress::ProgressTracker>,
     hooks: crate::hooks::ToolHooks,
@@ -115,6 +151,21 @@ impl Context {
     pub fn with_state(mut self, state: State) -> Self {
         self.state = state;
         self
+    }
+
+    /// Attaches a typed value to the shared state.
+    ///
+    /// This is how a server shares its domain state with its tools: the tool receives the
+    /// `Context` and asks for the value by type. The value is keyed by its type, so there is
+    /// one slot per type.
+    pub fn with_typed<T: Any + Send + Sync>(self, value: T) -> Self {
+        self.typed.insert(value);
+        self
+    }
+
+    /// Reads the typed value of the given type, if the server attached one.
+    pub fn typed<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        self.typed.get::<T>()
     }
 
     pub fn with_request(mut self, request: RequestInfo) -> Self {

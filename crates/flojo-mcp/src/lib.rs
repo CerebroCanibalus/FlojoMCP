@@ -34,7 +34,7 @@ pub use tokio_util::sync::CancellationToken;
 
 pub mod prelude {
     pub use crate::CancellationToken;
-    pub use crate::context::{Context, RequestInfo, State};
+    pub use crate::context::{Context, RequestInfo, State, TypedState};
     pub use crate::error::{ServerError, ToolError};
     pub use crate::hooks::{ToolCallInfo, ToolHooks, estimate_tokens, tokens_estimate};
     #[cfg(feature = "rate-limit")]

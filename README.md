@@ -159,6 +159,7 @@ Roadmap complete. 23 tests. Production-ready for internal use.
 Every handler automatically receives a `Context` with:
 
 - **`state()`** — in-memory `HashMap`, shared across all handlers.
+- **`typed::<T>()`** — the server's own state, shared by type (see below).
 - **`session()`** — JSON persistence on disk (opt-in via `session` feature).
 - **`request_info()`** — current request metadata.
 - **`is_cancelled()`** / **`report_progress()`** — progress and cancellation.
@@ -171,6 +172,30 @@ async fn page_view(ctx: &Context, page: String) -> Result<i64, ToolError> {
     Ok(views + 1)
 }
 ```
+
+### The server's own state
+
+Tools are free functions, so they cannot see the server instance. When a server owns domain
+state — a scene, a database handle, a renderer — the `Context` carries it **by type**:
+
+```rust
+#[flojo_mcp(name = "my-server", version = "1.0.0")]
+struct MyServer {
+    scene: SceneHandle,          // the server may have fields
+}
+
+#[tool(description = "Move an element")]
+async fn move_element(ctx: &Context, element: String) -> Result<String, ToolError> {
+    let scene = ctx.typed::<SceneHandle>()
+        .ok_or_else(|| ToolError::internal("the server did not publish its state"))?;
+    // ...
+}
+```
+
+`#[flojo_mcp]` publishes every field of the server to the context under its own type when it
+is built, so `ctx.typed::<T>()` finds it. The JSON `State` remains the right choice for what
+has to be persisted or inspected; the typed slot is for what should not round trip through
+JSON on every call.
 
 For persistence:
 

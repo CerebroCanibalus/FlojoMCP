@@ -172,8 +172,8 @@ apropiada. Ejecutar: `cargo test --package flojo-mcp --lib types`.
 - `#[flojo_mcp]` implementa `rmcp::ServerHandler` para el struct del servidor y genera un campo público `context: Context`.
 - Los macros resuelven el crate path vía `proc-macro-crate` (`crate` en tests, `flojo_mcp` en dependientes).
 - `rmcp` usa RPITIT (`impl Future + MaybeSendFuture`); no usar `async_trait` en el impl de `ServerHandler`.
-- `Context` se inyecta en handlers vía parámetro `ctx: &Context`; contiene `State` en memoria, `Session` opcional y `RequestInfo`.
-- `#[flojo_mcp]` solo acepta unit structs; el usuario configura estado/sesión a través del campo `context` generado.
+- `Context` se inyecta en handlers vía parámetro `ctx: &Context`; contiene `State` en memoria, estado **tipado** (`ctx.typed::<T>()`), `Session` opcional y `RequestInfo`.
+- `#[flojo_mcp]` acepta structs con campos: el servidor puede tener estado propio, y cada campo se publica en el `Context` bajo su tipo, de modo que las tools lo alcancen con `ctx.typed::<T>()`. Los structs de tupla no están soportados.
 
 ## Dependencias reexportadas
 

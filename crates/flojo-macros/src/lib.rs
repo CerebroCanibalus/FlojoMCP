@@ -76,17 +76,32 @@ pub fn flojo_mcp(args: TokenStream, input: TokenStream) -> TokenStream {
     let args = parse_macro_input!(args as FlojoMcpArgs);
     let item = parse_macro_input!(input as ItemStruct);
 
-    if !item.fields.is_empty() {
-        return syn::Error::new_spanned(
-            item,
-            "`#[flojo_mcp]` currently only supports unit structs; use `.with_session()` and `.with_state()` to attach state",
-        )
-        .to_compile_error()
-        .into();
-    }
-
     let struct_name = &item.ident;
     let struct_vis = &item.vis; // preserve pub/private visibility
+
+    // A server usually owns some domain state: a scene, a database handle, a config. The
+    // macro keeps those fields and adds the shared `context` next to them, so a server does
+    // not have to hide its state in a global just to satisfy the framework.
+    let fields = match &item.fields {
+        syn::Fields::Named(named) => named.named.iter().collect::<Vec<_>>(),
+        syn::Fields::Unit => Vec::new(),
+        syn::Fields::Unnamed(_) => {
+            return syn::Error::new_spanned(
+                item,
+                "`#[flojo_mcp]` supports unit structs and structs with named fields, \
+                 but not tuple structs",
+            )
+            .to_compile_error()
+            .into();
+        }
+    };
+
+    let field_names: Vec<&syn::Ident> = fields
+        .iter()
+        .map(|f| f.ident.as_ref().expect("named field"))
+        .collect();
+    let field_types: Vec<&syn::Type> = fields.iter().map(|f| &f.ty).collect();
+
     let name = &args.name.value();
     let version = &args.version.value();
     let instructions = args.instructions.as_ref().map(|l| l.value());
@@ -100,23 +115,48 @@ pub fn flojo_mcp(args: TokenStream, input: TokenStream) -> TokenStream {
     let flojo_name = flojo_crate_name();
     let flojo = format_ident!("{}", flojo_name);
 
+    // `quote!` allows a single interpolated variable per repetition, so the parameter list
+    // is built beforehand.
+    let params: Vec<proc_macro2::TokenStream> = field_names
+        .iter()
+        .zip(field_types.iter())
+        .map(|(field_name, field_type)| {
+            quote! { #field_name: #field_type }
+        })
+        .collect();
+
+    // The defaults for `Default::default()` are built beforehand for the same reason: a
+    // repetition needs an interpolated variable to know its length.
+    let defaults: Vec<proc_macro2::TokenStream> = field_names
+        .iter()
+        .map(|_| quote! { ::core::default::Default::default() })
+        .collect();
+
     let expanded = quote! {
         #[derive(Clone)]
         #struct_vis struct #struct_name {
+            #(#fields,)*
             pub context: #flojo::Context,
         }
 
         impl #struct_name {
-            pub fn new() -> Self {
+            /// Builds the server with its own state.
+            ///
+            /// Every field is also published to the shared context under its own type, so a
+            /// tool can reach the state the server owns with `ctx.typed::<T>()`.
+            pub fn new(#(#params),*) -> Self {
+                let mut context = #flojo::Context::default();
+                #(context = context.with_typed(#field_names.clone());)*
                 Self {
-                    context: #flojo::Context::default(),
+                    #(#field_names,)*
+                    context,
                 }
             }
         }
 
         impl Default for #struct_name {
             fn default() -> Self {
-                Self::new()
+                Self::new(#(#defaults),*)
             }
         }
 
