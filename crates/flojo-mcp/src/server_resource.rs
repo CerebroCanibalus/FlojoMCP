@@ -1,6 +1,7 @@
 use rmcp::model::{
     ListResourceTemplatesResult, ListResourcesResult, PaginatedRequestParams,
-    ReadResourceRequestParams, ReadResourceResult, Resource, ResourceTemplate,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
+    ResourceTemplate,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer};
@@ -29,9 +30,11 @@ pub async fn read_resource(
     request: ReadResourceRequestParams,
     context: RequestContext<RoleServer>,
     server: &impl crate::server::FlojoServer,
-) -> Result<ReadResourceResult, McpError> {
+) -> Result<ReadResourceResponse, McpError> {
     let ctx = Context::from_request_context(&context, server.context());
-    read_resource_core(request.uri.to_string(), ctx).await
+    let result = read_resource_core(request.uri.to_string(), ctx).await?;
+    // rmcp 3.x wraps the result in a response that can also carry a long running task.
+    Ok(ReadResourceResponse::from(result))
 }
 
 pub fn list_resources_core() -> Vec<Resource> {

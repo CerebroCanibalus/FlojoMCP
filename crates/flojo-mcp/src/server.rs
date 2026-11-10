@@ -1,6 +1,6 @@
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, Implementation, ListToolsResult, PaginatedRequestParams,
-    ServerCapabilities, ServerInfo, Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, ListToolsResult,
+    PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer};
@@ -23,7 +23,7 @@ pub fn server_info(
     name: &'static str,
     version: &'static str,
     instructions: Option<&'static str>,
-) -> ServerInfo {
+) -> ServerConfig {
     let capabilities = if has_resources() {
         ServerCapabilities::builder()
             .enable_tools()
@@ -32,7 +32,7 @@ pub fn server_info(
     } else {
         ServerCapabilities::builder().enable_tools().build()
     };
-    let info = ServerInfo::new(capabilities).with_server_info(Implementation::new(name, version));
+    let info = ServerConfig::new(capabilities).with_server_info(Implementation::new(name, version));
     match instructions {
         Some(inst) => info.with_instructions(inst),
         None => info,
@@ -50,14 +50,16 @@ pub async fn call_tool(
     request: CallToolRequestParams,
     context: RequestContext<RoleServer>,
     server: &impl FlojoServer,
-) -> Result<CallToolResult, ErrorData> {
+) -> Result<CallToolResponse, ErrorData> {
     let ctx = Context::from_request_context(&context, server.context());
-    call_tool_core(
+    let result = call_tool_core(
         request.name.to_string(),
         request.arguments.unwrap_or_default(),
         ctx,
     )
-    .await
+    .await?;
+    // rmcp 3.x wraps the result in a response that can also carry a long running task.
+    Ok(CallToolResponse::from(result))
 }
 
 pub fn list_tools_core() -> Vec<Tool> {
@@ -154,7 +156,7 @@ mod tests {
     }
 
     impl rmcp::ServerHandler for DummyServer {
-        fn get_info(&self) -> ServerInfo {
+        fn get_info(&self) -> ServerConfig {
             server_info(Self::name(), Self::version(), Self::instructions())
         }
     }

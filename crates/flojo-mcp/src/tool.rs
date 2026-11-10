@@ -1,7 +1,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use rmcp::model::{CallToolResult, Content, ErrorData, JsonObject, Tool, ToolAnnotations};
+use rmcp::model::{CallToolResult, ContentBlock, ErrorData, JsonObject, Tool, ToolAnnotations};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -97,7 +97,7 @@ pub fn collect_tool_infos() -> Vec<Tool> {
 
 pub fn value_to_result(value: Value) -> Result<CallToolResult, ErrorData> {
     // Auto-detect image content: si el resultado contiene `__image_base64`,
-    // construir CallToolResult con Content::image() real (MCP image_content)
+    // construir CallToolResult con ContentBlock::image() real (MCP image_content)
     // en vez de envolver como JSON text. Los clientes MCP (OpenCode, APIs)
     // muestran la imagen inline en vez de un blob de base64 ilegible.
     if let Some(obj) = value.as_object() {
@@ -113,10 +113,10 @@ pub fn value_to_result(value: Value) -> Result<CallToolResult, ErrorData> {
             let mut content = vec![];
             if !metadata.is_empty() {
                 if let Ok(text) = serde_json::to_string_pretty(&Value::Object(metadata)) {
-                    content.push(Content::text(text));
+                    content.push(ContentBlock::text(text));
                 }
             }
-            content.push(Content::image(b64.to_string(), mime.to_string()));
+            content.push(ContentBlock::image(b64.to_string(), mime.to_string()));
             return Ok(CallToolResult::success(content));
         }
     }
@@ -128,7 +128,7 @@ pub fn value_to_result(value: Value) -> Result<CallToolResult, ErrorData> {
             );
         }
     };
-    Ok(CallToolResult::success(vec![Content::text(text)]))
+    Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
 }
 
 /// Build a `CallToolResult` carrying a base64-encoded image.
@@ -137,16 +137,16 @@ pub fn value_to_result(value: Value) -> Result<CallToolResult, ErrorData> {
 /// be e.g. `image/png` or `image/jpeg`. Used by visual tools to return
 /// screenshots / previews to the model.
 pub fn image_content(data: impl Into<String>, mime_type: impl Into<String>) -> CallToolResult {
-    CallToolResult::success(vec![Content::image(data, mime_type)])
+    CallToolResult::success(vec![ContentBlock::image(data, mime_type)])
 }
 
 /// Build a `CallToolResult` carrying plain text content.
 pub fn text_content(text: impl Into<String>) -> CallToolResult {
-    CallToolResult::success(vec![Content::text(text)])
+    CallToolResult::success(vec![ContentBlock::text(text)])
 }
 
 /// Build a `CallToolResult` with mixed content blocks (text + images).
-pub fn content_result(content: Vec<Content>) -> CallToolResult {
+pub fn content_result(content: Vec<ContentBlock>) -> CallToolResult {
     CallToolResult::success(content)
 }
 
@@ -197,8 +197,8 @@ mod tests {
     #[test]
     fn content_result_keeps_all_blocks() {
         let result = content_result(vec![
-            Content::text("desc"),
-            Content::image("aG9sYQ==", "image/png"),
+            ContentBlock::text("desc"),
+            ContentBlock::image("aG9sYQ==", "image/png"),
         ]);
         assert_eq!(result.content.len(), 2);
     }

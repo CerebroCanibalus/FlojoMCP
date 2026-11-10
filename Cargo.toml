@@ -11,11 +11,11 @@ repository = "https://github.com/CerebroCanibalus/FlojoMCP"
 rust-version = "1.85"
 
 [workspace.dependencies]
-rmcp = { version = "1", features = ["server", "transport-io"] }
+rmcp = { version = "3", features = ["server", "transport-io"] }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-schemars = "0.8"
+schemars = "1"
 inventory = "0.3"
 async-trait = "0.1"
 thiserror = "2"

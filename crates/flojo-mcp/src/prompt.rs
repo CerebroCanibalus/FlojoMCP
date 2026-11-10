@@ -1,7 +1,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use rmcp::model::{ErrorData, GetPromptResult, Prompt, PromptMessage, PromptMessageRole};
+use rmcp::model::{ErrorData, GetPromptResult, Prompt, PromptMessage, Role};
 
 use crate::context::Context;
 
@@ -48,11 +48,11 @@ pub fn has_prompts() -> bool {
 }
 
 pub fn user_message(text: impl Into<String>) -> PromptMessage {
-    PromptMessage::new_text(PromptMessageRole::User, text)
+    PromptMessage::new_text(Role::User, text)
 }
 
 pub fn assistant_message(text: impl Into<String>) -> PromptMessage {
-    PromptMessage::new_text(PromptMessageRole::Assistant, text)
+    PromptMessage::new_text(Role::Assistant, text)
 }
 
 #[cfg(test)]
@@ -64,8 +64,8 @@ mod tests {
     fn user_and_assistant_messages_have_correct_roles() {
         let user = user_message("hi");
         let assistant = assistant_message("hello");
-        assert!(matches!(user.role, PromptMessageRole::User));
-        assert!(matches!(assistant.role, PromptMessageRole::Assistant));
+        assert!(matches!(user.role, Role::User));
+        assert!(matches!(assistant.role, Role::Assistant));
     }
 
     #[test]

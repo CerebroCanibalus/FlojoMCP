@@ -1,6 +1,6 @@
 use rmcp::model::{
-    ErrorData, GetPromptResult, Prompt, PromptMessageContent, PromptMessageRole, RawContent,
-    RawTextContent, ReadResourceResult, Resource, ResourceContents, ResourceTemplate, Tool,
+    ContentBlock, ErrorData, GetPromptResult, Prompt, ReadResourceResult, Resource,
+    ResourceContents, ResourceTemplate, Role, Tool,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -97,15 +97,15 @@ impl<S: FlojoServer> FlojoTester<S> {
         &self,
         name: &str,
         args: impl Serialize,
-    ) -> Result<Vec<(PromptMessageRole, String)>, ErrorData> {
+    ) -> Result<Vec<(Role, String)>, ErrorData> {
         let result = self.get_prompt(name, args).await?;
         result
             .messages
             .into_iter()
             .map(|msg| {
                 let text = match msg.content {
-                    PromptMessageContent::Text { text } => Ok(text),
-                    PromptMessageContent::Resource { resource } => Ok(resource.get_text()),
+                    ContentBlock::Text(text) => Ok(text.text),
+                    ContentBlock::Resource(resource) => Ok(resource.get_text()),
                     _ => Err(ErrorData::internal_error(
                         "unsupported prompt message content type",
                         None,
@@ -130,8 +130,8 @@ fn call_tool_result_to_value(result: rmcp::model::CallToolResult) -> Result<Valu
         ErrorData::internal_error("tool returned empty content and no structured result", None)
     })?;
 
-    let text = match first.raw {
-        RawContent::Text(RawTextContent { text, .. }) => text,
+    let text = match &first {
+        ContentBlock::Text(text) => text.text.clone(),
         _ => {
             return Err(ErrorData::internal_error(
                 "tool returned non-text content and no structured result",
@@ -155,6 +155,11 @@ fn read_resource_result_to_text(result: ReadResourceResult) -> Result<String, Er
         ResourceContents::TextResourceContents { text, .. } => Ok(text),
         ResourceContents::BlobResourceContents { .. } => Err(ErrorData::internal_error(
             "resource returned binary content; use read_resource_raw",
+            None,
+        )),
+        // `ResourceContents` is `non_exhaustive`: new variants may appear.
+        _ => Err(ErrorData::internal_error(
+            "resource returned an unsupported content type",
             None,
         )),
     }
@@ -212,12 +217,9 @@ mod tests {
     #[prompt(name = "welcome", description = "Welcome a user")]
     async fn welcome(name: String) -> Result<Vec<rmcp::model::PromptMessage>, ToolError> {
         Ok(vec![
+            rmcp::model::PromptMessage::new_text(Role::User, format!("Hi, I'm {name}")),
             rmcp::model::PromptMessage::new_text(
-                PromptMessageRole::User,
-                format!("Hi, I'm {name}"),
-            ),
-            rmcp::model::PromptMessage::new_text(
-                PromptMessageRole::Assistant,
+                Role::Assistant,
                 format!("Welcome to FlojoMCP, {name}!"),
             ),
         ])

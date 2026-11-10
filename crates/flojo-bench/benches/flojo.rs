@@ -45,7 +45,7 @@ async fn calc_resource(uri: String) -> Result<ReadResourceResult, ToolError> {
 #[prompt(name = "help", description = "Help message")]
 async fn help(topic: String) -> Result<Vec<rmcp::model::PromptMessage>, ToolError> {
     Ok(vec![rmcp::model::PromptMessage::new_text(
-        rmcp::model::PromptMessageRole::Assistant,
+        rmcp::model::Role::Assistant,
         format!("Help about {topic}"),
     )])
 }

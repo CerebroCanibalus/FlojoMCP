@@ -3,10 +3,7 @@ use std::pin::Pin;
 
 use crate::context::Context;
 use crate::error::ToolError;
-use rmcp::model::{
-    ErrorData, RawResource, RawResourceTemplate, ReadResourceResult, Resource as RmcpResource,
-    ResourceContents, ResourceTemplate as RmcpResourceTemplate,
-};
+use rmcp::model::{ErrorData, ReadResourceResult, Resource, ResourceContents, ResourceTemplate};
 
 pub type FlojoResourceFuture =
     Pin<Box<dyn Future<Output = Result<ReadResourceResult, ErrorData>> + Send + 'static>>;
@@ -49,25 +46,23 @@ pub fn has_resources() -> bool {
         .is_empty()
 }
 
-pub fn collect_resource_infos() -> (Vec<RmcpResource>, Vec<RmcpResourceTemplate>) {
+pub fn collect_resource_infos() -> (Vec<Resource>, Vec<ResourceTemplate>) {
     let mut resources = Vec::new();
     let mut templates = Vec::new();
 
     for resource in collect_resources() {
         let info = resource.info();
         if info.is_template {
-            templates.push(RmcpResourceTemplate::new(
-                RawResourceTemplate::new(info.uri, info.name)
+            templates.push(
+                ResourceTemplate::new(info.uri, info.name)
                     .with_description(info.description.unwrap_or("")),
-                None,
-            ));
+            );
         } else {
-            resources.push(RmcpResource::new(
-                RawResource::new(info.uri, info.name)
+            resources.push(
+                Resource::new(info.uri, info.name)
                     .with_description(info.description.unwrap_or(""))
                     .with_mime_type(info.mime_type.unwrap_or("text/plain")),
-                None,
-            ));
+            );
         }
     }
 
@@ -147,18 +142,16 @@ mod tests {
         for resource in resources {
             let info = resource.info();
             if info.is_template {
-                infos.1.push(RmcpResourceTemplate::new(
-                    RawResourceTemplate::new(info.uri, info.name)
+                infos.1.push(
+                    ResourceTemplate::new(info.uri, info.name)
                         .with_description(info.description.unwrap_or("")),
-                    None,
-                ));
+                );
             } else {
-                infos.0.push(RmcpResource::new(
-                    RawResource::new(info.uri, info.name)
+                infos.0.push(
+                    Resource::new(info.uri, info.name)
                         .with_description(info.description.unwrap_or(""))
                         .with_mime_type(info.mime_type.unwrap_or("text/plain")),
-                    None,
-                ));
+                );
             }
         }
         assert_eq!(infos.0.len(), 1);

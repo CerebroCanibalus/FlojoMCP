@@ -139,7 +139,7 @@ pub fn flojo_mcp(args: TokenStream, input: TokenStream) -> TokenStream {
         }
 
         impl #flojo::rmcp::ServerHandler for #struct_name {
-            fn get_info(&self) -> #flojo::rmcp::model::ServerInfo {
+            fn get_info(&self) -> #flojo::rmcp::model::ServerConfig {
                 #flojo::server::server_info(
                     <#struct_name as #flojo::FlojoServer>::name(),
                     <#struct_name as #flojo::FlojoServer>::version(),
@@ -162,7 +162,7 @@ pub fn flojo_mcp(args: TokenStream, input: TokenStream) -> TokenStream {
                 &self,
                 request: #flojo::rmcp::model::CallToolRequestParams,
                 context: #flojo::rmcp::service::RequestContext<#flojo::rmcp::RoleServer>,
-            ) -> impl ::std::future::Future<Output = Result<#flojo::rmcp::model::CallToolResult, #flojo::rmcp::model::ErrorData>>
+            ) -> impl ::std::future::Future<Output = Result<#flojo::rmcp::model::CallToolResponse, #flojo::rmcp::model::ErrorData>>
                 + #flojo::rmcp::service::MaybeSendFuture
                 + '_
             {
@@ -195,7 +195,7 @@ pub fn flojo_mcp(args: TokenStream, input: TokenStream) -> TokenStream {
                 &self,
                 request: #flojo::rmcp::model::ReadResourceRequestParams,
                 context: #flojo::rmcp::service::RequestContext<#flojo::rmcp::RoleServer>,
-            ) -> impl ::std::future::Future<Output = Result<#flojo::rmcp::model::ReadResourceResult, #flojo::rmcp::model::ErrorData>>
+            ) -> impl ::std::future::Future<Output = Result<#flojo::rmcp::model::ReadResourceResponse, #flojo::rmcp::model::ErrorData>>
                 + #flojo::rmcp::service::MaybeSendFuture
                 + '_
             {
@@ -217,7 +217,7 @@ pub fn flojo_mcp(args: TokenStream, input: TokenStream) -> TokenStream {
                 &self,
                 request: #flojo::rmcp::model::GetPromptRequestParams,
                 context: #flojo::rmcp::service::RequestContext<#flojo::rmcp::RoleServer>,
-            ) -> impl ::std::future::Future<Output = Result<#flojo::rmcp::model::GetPromptResult, #flojo::rmcp::model::ErrorData>>
+            ) -> impl ::std::future::Future<Output = Result<#flojo::rmcp::model::GetPromptResponse, #flojo::rmcp::model::ErrorData>>
                 + #flojo::rmcp::service::MaybeSendFuture
                 + '_
             {

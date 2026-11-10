@@ -1,5 +1,6 @@
 use rmcp::model::{
-    GetPromptRequestParams, GetPromptResult, ListPromptsResult, PaginatedRequestParams, Prompt,
+    GetPromptRequestParams, GetPromptResponse, GetPromptResult, ListPromptsResult,
+    PaginatedRequestParams, Prompt,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer};
@@ -20,14 +21,16 @@ pub async fn get_prompt(
     request: GetPromptRequestParams,
     context: RequestContext<RoleServer>,
     server: &impl crate::server::FlojoServer,
-) -> Result<GetPromptResult, McpError> {
+) -> Result<GetPromptResponse, McpError> {
     let ctx = Context::from_request_context(&context, server.context());
-    get_prompt_core(
+    let result = get_prompt_core(
         request.name.to_string(),
         request.arguments.unwrap_or_default(),
         ctx,
     )
-    .await
+    .await?;
+    // rmcp 3.x wraps the result in a response that can also carry a long running task.
+    Ok(GetPromptResponse::from(result))
 }
 
 pub fn list_prompts_core() -> Vec<Prompt> {
