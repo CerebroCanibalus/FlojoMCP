@@ -34,6 +34,9 @@ tmp/
 
 .temp/
 
+# Config local de cargo por maquina (linker MSVC de este equipo); nunca se versiona.
+.cargo/
+
 # scripts locales de test/build con VsDevCmd
 flojo-test-cl.bat
 flojo-build-release.bat
